@@ -19,6 +19,7 @@ import {
   editPdfText,
   deletePdfImage,
   adjustPdfImage,
+  insertPdfImage,
   rotatePdfPage,
   deletePdfPage,
   redactPdfArea,
@@ -591,6 +592,7 @@ export function App() {
             cMapUrl: '/cmaps/',
             cMapPacked: true,
             standardFontDataUrl: '/standard_fonts/',
+            wasmUrl: '/wasm/',
           });
           const doc = await loadingTask.promise;
           setSharedPdfDoc(doc);
@@ -698,6 +700,7 @@ export function App() {
         cMapUrl: '/cmaps/',
         cMapPacked: true,
         standardFontDataUrl: '/standard_fonts/',
+        wasmUrl: '/wasm/',
       }).promise;
       setSharedPdfDoc(freshDoc);
       setPdfRefreshKey((prev) => prev + 1);
@@ -706,6 +709,26 @@ export function App() {
       setPdfRefreshKey((prev) => prev + 1);
     }
   }, []);
+
+    const loadPdfFromBase64 = useCallback(async (b64: string) => {
+      const binary = atob(b64);
+      const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+      return pdfjsLib.getDocument({
+        data: bytes,
+        disableStream: true,
+        disableRange: true,
+        disableAutoFetch: false,
+        cMapUrl: '/cmaps/',
+        cMapPacked: true,
+        standardFontDataUrl: '/standard_fonts/',
+        wasmUrl: '/wasm/',
+      }).promise;
+    }, []);
+
+  // Serialize backend text mutations sequentially per session so rapid edits never race or drop changes,
+  // while the UI updates optimistically in 0ms.
+  const editQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const editSeqRef = useRef<number>(0);
 
   // Handle edit commit with Optimistic Update
   const handleCommitEdit = async (
@@ -728,10 +751,18 @@ export function App() {
       setCurrentPage(pageNumber);
     }
 
-    // 1. Optimistic Instant In-Memory Update
+    // 1. Optimistic Instant In-Memory Update (strictly match the target object, never unrelated identical text)
     setEditableObjects((prev) =>
       prev.map((obj) => {
-        if ((targetTextId && obj.id === targetTextId) || obj.text === originalText) {
+        const objPage = obj.pageNumber || 1;
+        const idMatches = Boolean(targetTextId && obj.id === targetTextId);
+        const bboxMatches =
+          !targetTextId &&
+          boundingBox &&
+          objPage === targetPage &&
+          Math.abs((obj.boundingBox?.x || 0) - (boundingBox.x || 0)) < 2 &&
+          Math.abs((obj.boundingBox?.y || 0) - (boundingBox.y || 0)) < 2;
+        if (idMatches || bboxMatches) {
           const updatedFont = { ...obj.font };
           if (color) {
             const c = color.replace('#', '');
@@ -755,93 +786,98 @@ export function App() {
             ...obj,
             text: newText,
             font: updatedFont,
-            underlined: Boolean(underlined),
-            _isOptimistic: true,
+            underlined: underlined !== undefined ? Boolean(underlined) : (obj as any).underlined,
           } as any;
         }
         return obj;
       })
     );
 
-    try {
-      setIsProcessing(true);
-      const res = await editPdfText(
-        session.sessionId,
-        targetPage,
-        originalText,
-        newText,
-        color,
-        targetTextId,
-        boundingBox,
-        origin,
-        underlined,
-        fontSize,
-        fontFamily,
-        fontWeight
-      );
+    const mySeq = ++editSeqRef.current;
 
-      if (res.textObjects && res.textObjects.length > 0) {
-        const newTexts = res.textObjects;
-        setEditableObjects((prev) => {
-          const others = prev.filter((o) => (o.pageNumber || 1) !== targetPage);
-          return sortEditableTexts([...others, ...newTexts]);
-        });
-        pageAnalysisCache.current.set(targetPage, { textObjects: newTexts, imageObjects: res.imageObjects || [] });
-      } else {
-        pageAnalysisCache.current.delete(targetPage);
-      }
-      if (res.imageObjects) {
-        const newImages = res.imageObjects;
-        setImageObjects((prev) => {
-          const others = prev.filter((img: any) => (img.pageNumber || 1) !== targetPage);
-          return [...others, ...newImages];
-        });
-      }
-
-      setEditCount((prev) => prev + 1);
-      setRedoCount(0);
-
-      // Immediately release the processing indicator so UI feels fast and responsive
-      setIsProcessing(false);
-
-      if (res.pdfBase64) {
-        try {
-          const binary = atob(res.pdfBase64);
-          const len = binary.length;
-          const bytes = new Uint8Array(len);
-          for (let i = 0; i < len; i++) {
-            bytes[i] = binary.charCodeAt(i);
-          }
-          const freshDoc = await pdfjsLib.getDocument({
-            data: bytes,
-            disableStream: true,
-            disableRange: true,
-            disableAutoFetch: false,
-            cMapUrl: '/cmaps/',
-            cMapPacked: true,
-            standardFontDataUrl: '/standard_fonts/',
-          }).promise;
-          setSharedPdfDoc(freshDoc);
-          setPdfRefreshKey((prev) => prev + 1);
-        } catch (e) {
-          refreshPdfDoc(session.sessionId);
-        }
-      } else {
-        refreshPdfDoc(session.sessionId);
-      }
-      showToast('Text updated', 'success');
-    } catch (err: any) {
-      showToast(err.message || 'Failed to edit text', 'error');
-      pageAnalysisCache.current.delete(targetPage);
-      // Re-fetch page data on error to revert optimistic state
+    const runMutation = async () => {
       try {
-        const pageRes = await analyzePage(session.sessionId, targetPage);
-        setEditableObjects(pageRes.textObjects || []);
-        setImageObjects(pageRes.imageObjects || []);
-      } catch (e) {}
-    } finally {
-      setIsProcessing(false);
-    }
+        setIsProcessing(true);
+        const res = await editPdfText(
+          session.sessionId,
+          targetPage,
+          originalText,
+          newText,
+          color,
+          targetTextId,
+          boundingBox,
+          origin,
+          underlined,
+          fontSize,
+          fontFamily,
+          fontWeight
+        );
+
+        const isLatest = mySeq === editSeqRef.current;
+
+        if (isLatest && res.textObjects && res.textObjects.length > 0) {
+          const newTexts = res.textObjects;
+          setEditableObjects((prev) => {
+            const others = prev.filter((o) => (o.pageNumber || 1) !== targetPage);
+            return sortEditableTexts([...others, ...newTexts]);
+          });
+          pageAnalysisCache.current.set(targetPage, { textObjects: newTexts, imageObjects: res.imageObjects || [] });
+        } else {
+          pageAnalysisCache.current.delete(targetPage);
+        }
+        if (isLatest && res.imageObjects) {
+          const newImages = res.imageObjects;
+          setImageObjects((prev) => {
+            const others = prev.filter((img: any) => (img.pageNumber || 1) !== targetPage);
+            return [...others, ...newImages];
+          });
+        }
+
+        setEditCount((prev) => prev + 1);
+        setRedoCount(0);
+
+        if (isLatest) {
+          setIsProcessing(false);
+          if (res.pdfBase64) {
+            try {
+              const freshDoc = await loadPdfFromBase64(res.pdfBase64);
+              if (mySeq === editSeqRef.current) {
+                setSharedPdfDoc(freshDoc);
+                setPdfRefreshKey((prev) => prev + 1);
+              }
+            } catch {
+              refreshPdfDoc(session.sessionId);
+            }
+          } else {
+            refreshPdfDoc(session.sessionId);
+          }
+        }
+      } catch (err: any) {
+        showToast(err.message || 'Failed to edit text', 'error');
+        pageAnalysisCache.current.delete(targetPage);
+        if (mySeq === editSeqRef.current) {
+          try {
+            const pageRes = await analyzePage(session.sessionId, targetPage);
+            setEditableObjects((prev) => {
+              const others = prev.filter((o) => (o.pageNumber || 1) !== targetPage);
+              return sortEditableTexts([...others, ...(pageRes.textObjects || [])]);
+            });
+            setImageObjects((prev) => {
+              const others = prev.filter((img: any) => (img.pageNumber || 1) !== targetPage);
+              return [...others, ...(pageRes.imageObjects || [])];
+            });
+          } catch {}
+        }
+      } finally {
+        if (mySeq === editSeqRef.current) {
+          setIsProcessing(false);
+        }
+      }
+    };
+
+    const queued = editQueueRef.current.then(runMutation, runMutation);
+    editQueueRef.current = queued;
+    await queued;
   };
 
   // Handle deleting an image/logo
@@ -857,7 +893,16 @@ export function App() {
       if (res.imageObjects) setImageObjects(res.imageObjects);
       setEditCount((prev) => prev + 1);
       setRedoCount(0);
-      await refreshPdfDoc(session.sessionId);
+      if (res.pdfBase64) {
+        try {
+          const freshDoc = await loadPdfFromBase64(res.pdfBase64);
+          setSharedPdfDoc(freshDoc);
+        } catch {
+          await refreshPdfDoc(session.sessionId);
+        }
+      } else {
+        await refreshPdfDoc(session.sessionId);
+      }
     } catch (err: any) {
       showToast(err.message || 'Failed to delete image', 'error');
     } finally {
@@ -872,8 +917,8 @@ export function App() {
     file?: File | Blob | null,
     cropBox?: any,
     pageNumber?: number
-  ) => {
-    if (!session) return;
+  ): Promise<boolean> => {
+    if (!session) return false;
     const targetPage = pageNumber ?? currentPage;
     setLastModifiedPage(targetPage);
     try {
@@ -891,12 +936,57 @@ export function App() {
       if (res.imageObjects) setImageObjects(res.imageObjects);
       setEditCount((prev) => prev + 1);
       setRedoCount(0);
-      await refreshPdfDoc(session.sessionId);
-      showToast('Image updated', 'success');
+      if (res.pdfBase64) {
+        try {
+          const freshDoc = await loadPdfFromBase64(res.pdfBase64);
+          setSharedPdfDoc(freshDoc);
+        } catch {
+          await refreshPdfDoc(session.sessionId);
+        }
+      } else {
+        await refreshPdfDoc(session.sessionId);
+      }
+      return true;
     } catch (err: any) {
-      const msg = (typeof err?.message === 'string' ? err.message : null) || 'Failed to adjust logo';
+      const msg = (typeof err?.message === 'string' ? err.message : null) || 'Failed to adjust image';
       showToast(msg, 'error');
-      // Don't re-throw — PdfViewer's catch block would show a second "Failed to save" toast
+      return false;
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  // Handle inserting a brand-new image onto a page
+  const handleInsertImage = async (
+    pageNumber: number,
+    boundingBox: any,
+    file: File | Blob
+  ): Promise<boolean> => {
+    if (!session) return false;
+    setLastModifiedPage(pageNumber);
+    try {
+      setIsProcessing(true);
+      const res = await insertPdfImage(session.sessionId, pageNumber, boundingBox, file);
+      pageAnalysisCache.current.delete(pageNumber);
+      if (res.textObjects) setEditableObjects(res.textObjects);
+      if (res.imageObjects) setImageObjects(res.imageObjects);
+      setEditCount((prev) => prev + 1);
+      setRedoCount(0);
+      if (res.pdfBase64) {
+        try {
+          const freshDoc = await loadPdfFromBase64(res.pdfBase64);
+          setSharedPdfDoc(freshDoc);
+        } catch {
+          await refreshPdfDoc(session.sessionId);
+        }
+      } else {
+        await refreshPdfDoc(session.sessionId);
+      }
+      return true;
+    } catch (err: any) {
+      const msg = (typeof err?.message === 'string' ? err.message : null) || 'Failed to insert image';
+      showToast(msg, 'error');
+      return false;
     } finally {
       setIsProcessing(false);
     }
@@ -1075,74 +1165,70 @@ export function App() {
     setEditableObjects((prev) => sortEditableTexts([...prev, optimisticObj]));
     setEditCount((prev) => prev + 1);
     setRedoCount(0);
-    showToast('Text added', 'success');
 
-    try {
-      const res = await insertPdfText(
-        session.sessionId,
-        targetPage,
-        text.trim(),
-        x,
-        y,
-        fontSize,
-        fontWeight,
-        fontFamily,
-        color,
-        underlined
-      );
-      pageAnalysisCache.current.delete(targetPage);
+    const mySeq = ++editSeqRef.current;
 
-      if (res.textObjects && res.textObjects.length > 0) {
-        setEditableObjects((prev) => {
-          const others = prev.filter(
-            (o) => o.id !== optimisticId && (o.pageNumber || 1) !== targetPage
-          );
-          return sortEditableTexts([...others, ...(res.textObjects || [])]);
-        });
-        pageAnalysisCache.current.set(targetPage, {
-          textObjects: res.textObjects,
-          imageObjects: res.imageObjects || [],
-        });
-      }
-      if (res.imageObjects) {
-        setImageObjects((prev) => {
-          const others = prev.filter((img: any) => (img.pageNumber || 1) !== targetPage);
-          return [...others, ...(res.imageObjects || [])];
-        });
-      }
+    const runInsert = async () => {
+      try {
+        const res = await insertPdfText(
+          session.sessionId,
+          targetPage,
+          text.trim(),
+          x,
+          y,
+          fontSize,
+          fontWeight,
+          fontFamily,
+          color,
+          underlined
+        );
+        const isLatest = mySeq === editSeqRef.current;
+        pageAnalysisCache.current.delete(targetPage);
 
-      // If backend returned in-memory pdfBase64, parse it with 0 network delay
-      if (res.pdfBase64) {
-        try {
-          const binary = atob(res.pdfBase64);
-          const len = binary.length;
-          const bytes = new Uint8Array(len);
-          for (let i = 0; i < len; i++) {
-            bytes[i] = binary.charCodeAt(i);
-          }
-          const freshDoc = await pdfjsLib.getDocument({
-            data: bytes,
-            disableStream: true,
-            disableRange: true,
-            disableAutoFetch: false,
-            cMapUrl: '/cmaps/',
-            cMapPacked: true,
-            standardFontDataUrl: '/standard_fonts/',
-          }).promise;
-          setSharedPdfDoc(freshDoc);
-          setPdfRefreshKey((prev) => prev + 1);
-        } catch {
-          refreshPdfDoc(session.sessionId);
+        if (isLatest && res.textObjects && res.textObjects.length > 0) {
+          setEditableObjects((prev) => {
+            const others = prev.filter(
+              (o) => o.id !== optimisticId && (o.pageNumber || 1) !== targetPage
+            );
+            return sortEditableTexts([...others, ...(res.textObjects || [])]);
+          });
+          pageAnalysisCache.current.set(targetPage, {
+            textObjects: res.textObjects,
+            imageObjects: res.imageObjects || [],
+          });
         }
-      } else {
-        // Non-blocking background reload
-        refreshPdfDoc(session.sessionId);
+        if (isLatest && res.imageObjects) {
+          setImageObjects((prev) => {
+            const others = prev.filter((img: any) => (img.pageNumber || 1) !== targetPage);
+            return [...others, ...(res.imageObjects || [])];
+          });
+        }
+
+        if (isLatest) {
+          if (res.pdfBase64) {
+            try {
+              const freshDoc = await loadPdfFromBase64(res.pdfBase64);
+              if (mySeq === editSeqRef.current) {
+                setSharedPdfDoc(freshDoc);
+                setPdfRefreshKey((prev) => prev + 1);
+              }
+            } catch {
+              refreshPdfDoc(session.sessionId);
+            }
+          } else {
+            refreshPdfDoc(session.sessionId);
+          }
+        }
+      } catch (err: any) {
+        // Revert optimistic insert on error
+        setEditableObjects((prev) => prev.filter((o) => o.id !== optimisticId));
+        showToast(err.message || 'Failed to add text', 'error');
       }
-    } catch (err: any) {
-      // Revert optimistic insert on error
-      setEditableObjects((prev) => prev.filter((o) => o.id !== optimisticId));
-      showToast(err.message || 'Failed to add text', 'error');
-    }
+    };
+
+    const queued = editQueueRef.current.then(runInsert, runInsert);
+    editQueueRef.current = queued;
+    await queued;
   };
 
   // Helper to re-analyze all pages and update editableObjects in stable order
@@ -1404,6 +1490,7 @@ export function App() {
 
             <PdfViewer
               key={session.sessionId}
+              sessionId={session.sessionId}
               pdfUrl={pdfUrl}
               pdfDoc={sharedPdfDoc}
               onPdfDocLoaded={(doc) => setSharedPdfDoc(doc)}
@@ -1430,6 +1517,7 @@ export function App() {
               onDeleteImage={handleDeleteImage}
               onReplaceImage={(bbox, file) => handleAdjustImage(bbox, bbox, file)}
               onAdjustImage={handleAdjustImage}
+              onInsertImage={handleInsertImage}
               onRedactArea={handleRedactText}
               onActiveEditChange={setIsEditingActive}
               isAddTextMode={isMobileScreen ? false : isAddTextMode}

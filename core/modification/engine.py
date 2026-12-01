@@ -48,10 +48,12 @@ class PDFModificationEngine:
                 error=f"Input file not found: {input_pdf_path}"
             )
 
-        # Analyze PDF to find matching EditableText and TextRun
+        # Analyze PDF to find matching EditableText and TextRun.
+        # When bounding_box is supplied, spatial stream surgery handles fonts directly
+        # via PyMuPDF, so fast=True skips redundant pikepdf/ToUnicode parsing.
         analyzer = PDFAnalyzer(input_pdf_path)
         try:
-            page_objects = analyzer.analyze_page(page_number - 1)
+            page_objects = analyzer.analyze_page(page_number - 1, fast=(bounding_box is not None))
         except Exception as e:
             op = EditOperation(
                 page_number=page_number,
@@ -128,6 +130,9 @@ class PDFModificationEngine:
 
         if font_size is not None and target_font is not None:
             target_font.size = font_size
+
+        if font_family is not None:
+            font_family = font_family.split(",")[0].strip().strip('"').strip("'") or font_family
 
         if font_family is not None and target_font is not None:
             target_font.family = font_family

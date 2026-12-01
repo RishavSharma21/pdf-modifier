@@ -17,6 +17,7 @@ except Exception:
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from backend.app.api.endpoints import router
 
 app = FastAPI(
@@ -24,6 +25,9 @@ app = FastAPI(
     description="High-fidelity surgical PDF editing backend",
     version="0.1.0"
 )
+
+# Compress JSON/base64 payloads over the network (huge speedup on hosted Render)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 # CORS middleware for frontend communication
 app.add_middleware(

@@ -126,6 +126,7 @@ export const TextFormattingSubbar: React.FC<TextFormattingSubbarProps> = ({
           <button
             type="button"
             className={`subbar-btn-toggle ${isBold ? 'active' : ''}`}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={onToggleBold}
             title="Bold (Ctrl+B)"
             aria-label="Toggle Bold"
@@ -136,6 +137,7 @@ export const TextFormattingSubbar: React.FC<TextFormattingSubbarProps> = ({
           <button
             type="button"
             className={`subbar-btn-toggle ${isUnderlined ? 'active' : ''}`}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={onToggleUnderline}
             title="Underline (Ctrl+U)"
             aria-label="Toggle Underline"

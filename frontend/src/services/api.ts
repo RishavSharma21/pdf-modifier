@@ -28,8 +28,8 @@ export function startKeepAlivePing(): void {
   const host = window.location.hostname;
   if (host === 'localhost' || host === '127.0.0.1') return;
 
-  const PING_URL = 'https://pdf-modifier-mdag.onrender.com/health';
-  const INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+  const PING_URL = API_BASE.replace(/\/api\/pdf\/?$/, '/health');
+  const INTERVAL_MS = 4 * 60 * 1000; // 4 minutes
 
   const ping = () => {
     fetch(PING_URL, { method: 'GET', cache: 'no-store' }).catch(() => {
@@ -37,9 +37,14 @@ export function startKeepAlivePing(): void {
     });
   };
 
-  // Ping immediately on first load, then on interval
+  // Ping immediately on first load, on interval, and when returning to the tab
   ping();
   setInterval(ping, INTERVAL_MS);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      ping();
+    }
+  });
 }
 
 export async function uploadPdf(file: File): Promise<SessionInfo> {
@@ -216,6 +221,53 @@ export async function deletePdfImage(
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Delete image failed' }));
     throw new Error(err.detail || 'Failed to delete image');
+  }
+
+  return res.json();
+}
+
+export function getPdfImageUrl(
+  sessionId: string,
+  page: number,
+  xref: number | undefined | null,
+  boundingBox?: { x: number; y: number; width: number; height: number }
+): string {
+  const safeXref = typeof xref === 'number' && Number.isFinite(xref) ? xref : 0;
+  const params = new URLSearchParams();
+  if (boundingBox) {
+    params.set('x', String(boundingBox.x));
+    params.set('y', String(boundingBox.y));
+    params.set('width', String(boundingBox.width));
+    params.set('height', String(boundingBox.height));
+  }
+  const qs = params.toString();
+  return `${API_BASE}/image/${encodeURIComponent(sessionId)}/${page}/${safeXref}${qs ? `?${qs}` : ''}`;
+}
+
+export async function insertPdfImage(
+  sessionId: string,
+  page: number,
+  boundingBox: any,
+  file: File | Blob
+): Promise<EditResult> {
+  const formData = new FormData();
+  formData.append('sessionId', sessionId);
+  formData.append('page', page.toString());
+  formData.append('boundingBox', JSON.stringify(boundingBox));
+  if (file instanceof File) {
+    formData.append('file', file);
+  } else {
+    formData.append('file', file, 'image.png');
+  }
+
+  const res = await fetch(`${API_BASE}/insert-image`, {
+    method: 'POST',
+    body: formData,
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Insert image failed' }));
+    throw new Error(err.detail || 'Failed to insert image');
   }
 
   return res.json();

@@ -178,9 +178,17 @@ class PDFAnalyzer:
             prev_is_bold = cls._is_bold_span(prev_s)
             curr_is_bold = cls._is_bold_span(s)
             prev_text = prev_s.get("text", "").rstrip()
+            prev_x1 = prev_s.get("bbox", [0, 0, 0, 0])[2]
+            curr_x0 = s.get("bbox", [0, 0, 0, 0])[0]
+            horiz_gap = curr_x0 - prev_x1
+            gap_size = max(prev_s.get("size", 12.0), s.get("size", 12.0), 8.0)
 
+            # Split separate columns on the same baseline if separated by a wide horizontal gap
+            if horiz_gap > gap_size * 2.0:
+                groups.append(curr_group)
+                curr_group = [s]
             # Separate bold label ending in ':' from following regular body text
-            if prev_is_bold and not curr_is_bold and (prev_text.endswith(":") or prev_text.endswith(":-") or prev_text.endswith(" -")):
+            elif prev_is_bold and not curr_is_bold and (prev_text.endswith(":") or prev_text.endswith(":-") or prev_text.endswith(" -")):
                 groups.append(curr_group)
                 curr_group = [s]
             else:
@@ -351,28 +359,47 @@ class PDFAnalyzer:
     def extract_images(self, page_index: int = 0) -> List[Dict[str, Any]]:
         """Extract all embedded image objects and their bounding boxes on a page."""
         doc = fitz.open(self.pdf_path)
-        if page_index < 0 or page_index >= len(doc):
-            doc.close()
-            return []
-        page = doc[page_index]
-        page_num = page_index + 1
-        images = []
-        for idx, info in enumerate(page.get_image_info(xrefs=True)):
-            bbox = info.get("bbox")
-            xref = info.get("xref")
-            if bbox:
+        try:
+            if page_index < 0 or page_index >= len(doc):
+                return []
+            page = doc[page_index]
+            page_num = page_index + 1
+            page_rect = page.rect
+            images = []
+            seen = set()
+            for info in page.get_image_info(xrefs=True):
+                bbox = info.get("bbox")
+                xref = info.get("xref")
+                if not bbox:
+                    continue
+                rect = fitz.Rect(bbox)
+                w = float(rect.width)
+                h = float(rect.height)
+                if w <= 0.5 or h <= 0.5 or not rect.intersects(page_rect):
+                    continue
+                dedupe_key = (
+                    int(xref or 0),
+                    round(float(rect.x0), 2),
+                    round(float(rect.y0), 2),
+                    round(w, 2),
+                    round(h, 2),
+                )
+                if dedupe_key in seen:
+                    continue
+                seen.add(dedupe_key)
                 images.append({
-                    "id": f"img-{page_num}-{idx}",
+                    "id": f"img-{page_num}-{len(images)}",
                     "xref": xref,
                     "boundingBox": {
-                        "x": float(bbox[0]),
-                        "y": float(bbox[1]),
-                        "width": float(bbox[2] - bbox[0]),
-                        "height": float(bbox[3] - bbox[1]),
+                        "x": float(rect.x0),
+                        "y": float(rect.y0),
+                        "width": w,
+                        "height": h,
                     },
                     "width": info.get("width"),
                     "height": info.get("height"),
                 })
-        doc.close()
-        return images
+            return images
+        finally:
+            doc.close()
 

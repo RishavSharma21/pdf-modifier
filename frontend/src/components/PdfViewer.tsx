@@ -7,34 +7,29 @@ import { TextFormattingSubbar } from './TextFormattingSubbar';
 import { InlineTextEditor } from './InlineTextEditor';
 import { AddTextBox } from './AddTextBox';
 import { ImageEditorSubbar } from './ImageEditorSubbar';
-import { ImageCropModal } from './ImageCropModal';
+import { ImageCropModal, type CropBoxData } from './ImageCropModal';
 import { Image as ImageIcon, Type } from 'lucide-react';
 import { useToast } from './Toast';
+import { getPdfImageUrl } from '../services/api';
+import {
+  computeAlignedTextMetrics,
+  getCharIndexAtClickX,
+  getWordRangeAtCharIndex,
+  normalizeCanonicalFontFamily,
+  resolveCssFontFamily,
+} from '../utils/textMetrics';
 
 // Set up worker
 pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
 
-// Helper: map font attributes to CSS
+// Helper: map font attributes to CSS (aligned with InlineTextEditor)
 const getFontTypography = (font: any) => {
-  const clean = (font.family || '').toLowerCase().trim();
-  const isBold = font.weight === 'bold' || /bold|heavy|black/i.test(clean);
-  const isItalic = font.style === 'italic' || /italic|oblique/i.test(clean);
-
-  let family = 'sans-serif';
-  if (/times|georgia|serif|garamond|minion/i.test(clean)) {
-    family = '"Times New Roman", Times, Georgia, serif';
-  } else if (/helvetica|arial|sans/i.test(clean)) {
-    family = 'Arial, Helvetica, sans-serif';
-  } else if (/courier|mono|code|consolas/i.test(clean)) {
-    family = '"Courier New", Courier, monospace';
-  } else if (/segoe/i.test(clean)) {
-    family = '"Segoe UI", Tahoma, sans-serif';
-  } else if (/georgia/i.test(clean)) {
-    family = 'Georgia, serif';
-  }
+  const clean = (font?.family || '').toLowerCase().trim();
+  const isBold = font?.weight === 'bold' || /bold|heavy|black/i.test(clean);
+  const isItalic = font?.style === 'italic' || /italic|oblique/i.test(clean);
 
   return {
-    family,
+    family: resolveCssFontFamily(font?.family),
     fontWeight: isBold ? 700 : 400,
     fontStyle: (isItalic ? 'italic' : 'normal') as 'italic' | 'normal',
   };
@@ -91,8 +86,130 @@ export interface ImageAdjustmentState {
   height: number;
   replacementFile: File | Blob | null;
   previewUrl: string | null;
-  cropBox: any | null;
+  cropBox: CropBoxData | null;
   isModified: boolean;
+}
+
+export interface PendingNewImage {
+  pageNum: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  file: File | Blob;
+  previewUrl: string;
+  cropBox: CropBoxData | null;
+}
+
+async function prepareImageForPdf(file: File): Promise<{
+  uploadFile: File | Blob;
+  previewUrl: string;
+  aspect: number;
+}> {
+  const rawUrl = URL.createObjectURL(file);
+  const isSvg =
+    file.type === 'image/svg+xml' || file.name.toLowerCase().endsWith('.svg');
+
+  try {
+    const dims = await new Promise<{ img: HTMLImageElement; w: number; h: number }>((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const w = img.naturalWidth || img.width || 400;
+        const h = img.naturalHeight || img.height || 300;
+        resolve({ img, w, h });
+      };
+      img.onerror = () => reject(new Error('Unsupported or unreadable image file.'));
+      img.src = rawUrl;
+    });
+
+    const aspect = dims.w / Math.max(1, dims.h);
+    const maxDim = Math.max(dims.w, dims.h);
+    const needsResize = maxDim > 1600;
+    const isLargeRaster = file.size > 250_000 || dims.w * dims.h > 250_000;
+    const isWebpOrOther = !['image/png', 'image/jpeg'].includes(file.type);
+
+    if (isSvg || needsResize || isLargeRaster || isWebpOrOther) {
+      const targetMax = isSvg ? Math.max(dims.w, dims.h, 800) : Math.min(maxDim, 1600);
+      const outW = dims.w >= dims.h ? targetMax : Math.max(1, Math.round(targetMax * aspect));
+      const outH = dims.h > dims.w ? targetMax : Math.max(1, Math.round(targetMax / aspect));
+      const canvas = document.createElement('canvas');
+      canvas.width = outW;
+      canvas.height = outH;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(dims.img, 0, 0, outW, outH);
+        let hasAlpha = false;
+        if (file.type !== 'image/jpeg') {
+          try {
+            const px = ctx.getImageData(0, 0, outW, outH).data;
+            for (let i = 3; i < px.length; i += 16) {
+              if (px[i] < 252) {
+                hasAlpha = true;
+                break;
+              }
+            }
+          } catch {
+            hasAlpha = true;
+          }
+        }
+        const outMime = !hasAlpha && outW * outH > 160_000 ? 'image/jpeg' : 'image/png';
+        const outBlob = await new Promise<Blob | null>((res) =>
+          canvas.toBlob(res, outMime, outMime === 'image/jpeg' ? 0.88 : undefined)
+        );
+        if (outBlob && (isSvg || isWebpOrOther || needsResize || outBlob.size < file.size)) {
+          URL.revokeObjectURL(rawUrl);
+          return {
+            uploadFile: outBlob,
+            previewUrl: URL.createObjectURL(outBlob),
+            aspect,
+          };
+        }
+      }
+    }
+
+    return { uploadFile: file, previewUrl: rawUrl, aspect };
+  } catch (err) {
+    URL.revokeObjectURL(rawUrl);
+    throw err;
+  }
+}
+
+function computeCroppedPdfBox(
+  prevBox: { x: number; y: number; width: number; height: number },
+  cropBoxData: CropBoxData,
+  croppedAspect?: number,
+  rotation: number = 0
+): { x: number; y: number; width: number; height: number } {
+  const isQuarterTurn = rotation % 180 !== 0;
+
+  if (!isQuarterTurn) {
+    const pctX = rotation === 180 ? 100 - cropBoxData.x - cropBoxData.width : cropBoxData.x;
+    const pctY = rotation === 180 ? 100 - cropBoxData.y - cropBoxData.height : cropBoxData.y;
+    const nextW = Math.max(12, Math.round((cropBoxData.width / 100) * prevBox.width * 10) / 10);
+    const nextH =
+      croppedAspect && croppedAspect > 0
+        ? Math.max(12, Math.round((nextW / croppedAspect) * 10) / 10)
+        : Math.max(12, Math.round((cropBoxData.height / 100) * prevBox.height * 10) / 10);
+    const nextX = Math.round((prevBox.x + (pctX / 100) * prevBox.width) * 10) / 10;
+    const nextY = Math.round((prevBox.y + (pctY / 100) * prevBox.height) * 10) / 10;
+    return { x: nextX, y: nextY, width: nextW, height: nextH };
+  }
+
+  // Quarter turn rotated: preserve center and scale smoothly to the rotated cropped aspect
+  const cx = prevBox.x + prevBox.width / 2;
+  const cy = prevBox.y + prevBox.height / 2;
+  const refW = prevBox.height * (cropBoxData.width / 100);
+  const nextW = Math.max(12, Math.round(refW * 10) / 10);
+  const nextH =
+    croppedAspect && croppedAspect > 0
+      ? Math.max(12, Math.round((nextW / croppedAspect) * 10) / 10)
+      : Math.max(12, Math.round(prevBox.width * (cropBoxData.height / 100) * 10) / 10);
+  return {
+    x: Math.max(0, Math.round((cx - nextW / 2) * 10) / 10),
+    y: Math.max(0, Math.round((cy - nextH / 2) * 10) / 10),
+    width: nextW,
+    height: nextH,
+  };
 }
 
 export interface OptimisticTextPatch {
@@ -114,41 +231,6 @@ export interface OptimisticTextPatch {
   createdAt: number;
 }
 
-
-// Helper to find exact word boundaries at click position on an overlay
-const getWordRangeAtRatio = (text: string, ratio: number): [number, number] => {
-  if (!text || text.length === 0) return [0, 0];
-  const clampedRatio = Math.max(0, Math.min(1, ratio));
-  const estCharIdx = Math.max(0, Math.min(text.length - 1, Math.round(clampedRatio * (text.length - 1))));
-
-  let idx = estCharIdx;
-  const isWordChar = (c: string) => /\S/.test(c);
-  if (!isWordChar(text[idx])) {
-    if (idx > 0 && isWordChar(text[idx - 1])) {
-      idx = idx - 1;
-    } else if (idx < text.length - 1 && isWordChar(text[idx + 1])) {
-      idx = idx + 1;
-    }
-  }
-
-  let start = idx;
-  while (start > 0 && isWordChar(text[start - 1])) {
-    start--;
-  }
-
-  let end = idx;
-  while (end < text.length && isWordChar(text[end])) {
-    end++;
-  }
-
-  // Trim trailing punctuation like comma, dot, colon, semicolon if attached to the word
-  if (end > start + 1 && /[.,;:!?)]$/.test(text.substring(start, end))) {
-    end--;
-  }
-
-  return [start, end];
-};
-
 // ---------------------------------------------------------------------------
 // Single PDF Page Component (Stacked continuously in the document)
 // ---------------------------------------------------------------------------
@@ -167,6 +249,11 @@ interface PdfPageItemProps {
   selectedImage: ImageObject | null;
   adjustmentState: ImageAdjustmentState | null;
   activeSnapshotUrl: string | null;
+  pendingNewImage?: PendingNewImage | null;
+  onPointerDownNewImage?: (
+    e: React.PointerEvent,
+    type: 'move' | 'nw' | 'ne' | 'se' | 'sw'
+  ) => void;
   activeMatchKey: string | null;
   allSearchMatchIds?: string[];
   searchQuery?: string;
@@ -222,6 +309,8 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
   selectedImage,
   adjustmentState,
   activeSnapshotUrl,
+  pendingNewImage,
+  onPointerDownNewImage,
   activeMatchKey,
   allSearchMatchIds,
   searchQuery,
@@ -252,6 +341,10 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
   const renderedDocRef = useRef<any>(null);
   const renderedScaleRef = useRef<number>(scale);
   const renderedRotationRef = useRef<number>(pageMeta?.rotation ?? 0);
+  const modifiedPageRef = useRef<number | null | undefined>(modifiedPage);
+  useEffect(() => {
+    modifiedPageRef.current = modifiedPage;
+  }, [modifiedPage]);
 
   // Exact dimensions calculated from PageMeta so scrollbar height is physically 100% accurate
   const baseWidth = pageMeta?.width || 595.28;
@@ -285,14 +378,15 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
     if (!isNearViewport || !pdfDoc || !canvasRef.current) return;
 
     // If already rendered at this scale, and a document edit occurred on a DIFFERENT page (and rotation unchanged), skip re-render!
+    const curModifiedPage = modifiedPageRef.current;
     if (
       isRendered &&
       renderedDocRef.current !== pdfDoc &&
       renderedScaleRef.current === scale &&
       renderedRotationRef.current === (pageMeta?.rotation ?? 0) &&
-      modifiedPage !== null &&
-      modifiedPage !== undefined &&
-      modifiedPage !== pageNum
+      curModifiedPage !== null &&
+      curModifiedPage !== undefined &&
+      curModifiedPage !== pageNum
     ) {
       renderedDocRef.current = pdfDoc;
       return;
@@ -394,7 +488,7 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
       isCancelled = true;
       if (renderTask) renderTask.cancel();
     };
-  }, [isNearViewport, pdfDoc, pageNum, scale, pageMeta?.rotation, modifiedPage]);
+  }, [isNearViewport, pdfDoc, pageNum, scale, pageMeta?.rotation]);
 
   // Filter text & image objects belonging to this page
   const pageObjects = editableObjects.filter((o) => (o.pageNumber || 1) === pageNum);
@@ -526,18 +620,12 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
         const width = curW * scale;
         const height = curH * scale;
 
-        const isMovedOrReplaced = isSelected && (
-          Math.abs(curX - bbox.x) > 0.5 ||
-          Math.abs(curY - bbox.y) > 0.5 ||
-          Math.abs(curW - bbox.width) > 0.5 ||
-          Math.abs(curH - bbox.height) > 0.5 ||
-          Boolean(adjustmentState?.replacementFile)
-        );
+        const isModifiedSelected = isSelected && Boolean(adjustmentState?.isModified);
 
         return (
           <React.Fragment key={img.id}>
-            {/* White cover mask over original location to prevent ghosting/double-image bleed-through when moved or replaced */}
-            {isMovedOrReplaced && (
+            {/* White cover mask over original location to prevent ghosting/double-image bleed-through when moved, cropped, or replaced */}
+            {isModifiedSelected && (
               <div
                 style={{
                   position: 'absolute',
@@ -545,7 +633,7 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
                   top: `${bbox.y * scale}px`,
                   width: `${bbox.width * scale}px`,
                   height: `${bbox.height * scale}px`,
-                  background: '#ffffff',
+                  background: 'rgba(255, 255, 255, 0.92)',
                   border: '1.5px dashed #94a3b8',
                   borderRadius: '2px',
                   zIndex: 25,
@@ -566,22 +654,22 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
                 zIndex: isSelected ? 35 : 15,
                 cursor: isSelected ? 'move' : 'pointer',
                 touchAction: isSelected ? 'none' : 'auto',
-                background: isSelected ? '#ffffff' : undefined,
                 boxSizing: 'border-box',
               }}
               onClick={(e) => {
                 e.stopPropagation();
                 if (!isSelected) {
-                  // Capture snapshot of this logo from the rendered canvas for smooth dragging/cropping
+                  // Capture snapshot of this image from the rendered canvas as instant fallback
                   let snap: string | null = null;
                   const canvas = canvasRef.current;
-                  if (canvas) {
+                  if (canvas && targetWidthPx > 0 && targetHeightPx > 0) {
                     try {
-                      const dpr = window.devicePixelRatio || 1;
-                      const sx = bbox.x * scale * dpr;
-                      const sy = bbox.y * scale * dpr;
-                      const sw = bbox.width * scale * dpr;
-                      const sh = bbox.height * scale * dpr;
+                      const ratioX = canvas.width / targetWidthPx;
+                      const ratioY = canvas.height / targetHeightPx;
+                      const sx = bbox.x * scale * ratioX;
+                      const sy = bbox.y * scale * ratioY;
+                      const sw = bbox.width * scale * ratioX;
+                      const sh = bbox.height * scale * ratioY;
                       if (sw > 0 && sh > 0) {
                         const off = document.createElement('canvas');
                         off.width = Math.max(Math.round(sw), 1);
@@ -603,17 +691,17 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
                 }
               }}
             >
-              {/* Visual preview of moving / replaced / cropped logo */}
-              {isSelected && (adjustmentState?.previewUrl || activeSnapshotUrl) && (
+              {/* Visual preview of moving / replaced / cropped image BEFORE saving */}
+              {isModifiedSelected && (adjustmentState?.previewUrl || activeSnapshotUrl) && (
                 <img
                   src={adjustmentState?.previewUrl || activeSnapshotUrl || ''}
-                  alt="Logo preview"
+                  alt="Image preview"
                   style={{
                     width: '100%',
                     height: '100%',
                     objectFit: 'contain',
                     pointerEvents: 'none',
-                    background: '#ffffff',
+                    background: 'transparent',
                     borderRadius: '2px',
                     display: 'block',
                   }}
@@ -623,7 +711,7 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
 
               <div className="image-badge">
                 <ImageIcon size={10} />
-                <span>Logo</span>
+                <span>Image</span>
               </div>
 
               {isSelected && (
@@ -678,10 +766,10 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
                 className="canvas-original-text-mask"
                 style={{
                   position: 'absolute',
-                  left: `${bboxLeft - 2}px`,
-                  top: `${bboxTop - 2}px`,
-                  width: `${bboxWidth + 4}px`,
-                  height: `${bboxHeight + 4}px`,
+                  left: `${bboxLeft - 1}px`,
+                  top: `${bboxTop - 0.5}px`,
+                  width: `${bboxWidth + 2}px`,
+                  height: `${bboxHeight + 1}px`,
                   background: '#ffffff',
                   zIndex: 60,
                   pointerEvents: 'none',
@@ -722,57 +810,18 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
           ? computeWordHighlights(obj.text, searchQuery, obj.font, bboxW, scale)
           : [];
 
-        const isOptimistic = Boolean((obj as any)._isOptimistic);
         const typo = getFontTypography(obj.font || {});
-
-        const optFontSizePx = (obj.font?.size || 12) * scale;
-        const optBaselineOffset = (obj as any).origin
-          ? (((obj as any).origin[1] * scale) - bboxTop)
-          : (bboxHeight * 0.80);
-        const optPaddingTop = Math.max(0, Math.round((optBaselineOffset - (optFontSizePx * 0.78)) * 10) / 10);
+        const spanFontSizePx = (obj.font?.size || 12) * scale;
 
         return (
           <React.Fragment key={obj.id}>
-            {isOptimistic && (
-              <div
-                className="optimistic-text-patch"
-                style={{
-                  position: 'absolute',
-                  left: `${bboxLeft}px`,
-                  top: `${bboxTop}px`,
-                  minWidth: `${bboxWidth}px`,
-                  height: `${bboxHeight}px`,
-                  lineHeight: `${optFontSizePx}px`,
-                  paddingTop: `${optPaddingTop}px`,
-                  paddingLeft: '1px',
-                  backgroundColor: '#ffffff',
-                  zIndex: 24,
-                  pointerEvents: 'none',
-                  display: 'block',
-                  margin: 0,
-                  boxSizing: 'border-box',
-                  overflow: 'visible',
-                  whiteSpace: 'pre',
-                  fontSize: `${optFontSizePx}px`,
-                  fontFamily: typo.family,
-                  fontWeight: typo.fontWeight,
-                  fontStyle: typo.fontStyle,
-                  textDecoration: (obj as any).underlined ? 'underline' : 'none',
-                  color: obj.font?.color
-                    ? `rgb(${Math.round(obj.font.color[0] * 255)}, ${Math.round(obj.font.color[1] * 255)}, ${Math.round(obj.font.color[2] * 255)})`
-                    : '#000000',
-                }}
-              >
-                {obj.text}
-              </div>
-            )}
             <div
               className={`editable-span-overlay ${isActiveLine ? 'search-match-active' : ''} ${isMatching ? 'search-match-other' : ''}`}
               style={{
                 position: 'absolute',
                 left: `${bboxLeft}px`,
                 top: `${bboxTop}px`,
-                width: `${Math.max(bboxWidth, 24)}px`,
+                width: `${Math.max(bboxWidth, 14)}px`,
                 height: `${bboxHeight}px`,
                 zIndex: 25,
                 pointerEvents: 'auto',
@@ -782,8 +831,15 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
               e.stopPropagation();
               const rect = e.currentTarget.getBoundingClientRect();
               const clickX = e.clientX - rect.left;
-              const ratio = rect.width > 0 ? Math.max(0, Math.min(1, clickX / rect.width)) : 0;
-              const charIdx = Math.round(ratio * (obj.text?.length || 0));
+              const charIdx = getCharIndexAtClickX({
+                text: obj.text || '',
+                clickX,
+                bboxWidthPx: bboxWidth,
+                fontSizePx: spanFontSizePx,
+                fontFamily: obj.font?.family || 'Helvetica',
+                isBold: typo.fontWeight >= 700,
+                isItalic: typo.fontStyle === 'italic',
+              });
               onStartEdit(obj, [charIdx, charIdx]);
             }}
             onDoubleClick={(e) => {
@@ -791,8 +847,16 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
               e.stopPropagation();
               const rect = e.currentTarget.getBoundingClientRect();
               const clickX = e.clientX - rect.left;
-              const ratio = rect.width > 0 ? Math.max(0, Math.min(1, clickX / rect.width)) : 0;
-              const wordRange = getWordRangeAtRatio(obj.text, ratio);
+              const charIdx = getCharIndexAtClickX({
+                text: obj.text || '',
+                clickX,
+                bboxWidthPx: bboxWidth,
+                fontSizePx: spanFontSizePx,
+                fontFamily: obj.font?.family || 'Helvetica',
+                isBold: typo.fontWeight >= 700,
+                isItalic: typo.fontStyle === 'italic',
+              });
+              const wordRange = getWordRangeAtCharIndex(obj.text, charIdx);
               onStartEdit(obj, wordRange);
             }}
             id={`editable-${obj.id}`}
@@ -830,54 +894,74 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
           const colorStr = rgb
             ? `rgb(${Math.round(rgb[0] * 255)}, ${Math.round(rgb[1] * 255)}, ${Math.round(rgb[2] * 255)})`
             : '#000000';
+          const isInsertPatch = patch.id.startsWith('insert_');
           const lines = patch.text.split('\n');
           const lineCount = Math.max(lines.length, 1);
-          const estCharWidth = fontSizePx * 0.58;
-          const longestLineLen = Math.max(...lines.map((l) => l.length), 0);
-          const estTextWidth = longestLineLen * estCharWidth;
-          const coverWidth = Math.max(width, estTextWidth);
 
           const baselineOffset = patch.origin
-            ? ((patch.origin[1] - patch.bbox.y) * scale)
-            : (lineCount > 1 ? (height / lineCount * 0.80) : (height * 0.80));
-          const patchPaddingTop = lineCount > 1
-            ? 0
-            : Math.max(0, Math.round((baselineOffset - (fontSizePx * 0.78)) * 10) / 10);
+            ? (patch.origin[1] - patch.bbox.y) * scale
+            : (lineCount > 1 ? (height / lineCount) * 0.8 : height * 0.8);
+          const aligned = computeAlignedTextMetrics({
+            text: lines[0] || '',
+            fontSizePx,
+            fontFamily: patch.font?.family || 'Helvetica',
+            isBold: typo.fontWeight >= 700,
+            isItalic: typo.fontStyle === 'italic',
+            baselineOffsetPx: baselineOffset,
+          });
+          const coverWidth = Math.max(width, aligned.textWidth + 4);
           const computedLineHeight = lineCount > 1 ? `${height / lineCount}px` : `${fontSizePx}px`;
+          const patchTopOffset = lineCount > 1 ? 0 : aligned.topOffset;
+          const patchPaddingTop = lineCount > 1 ? 0 : aligned.paddingTop;
 
           return (
-            <div
-              key={patch.id}
-              className="optimistic-text-patch"
-              style={{
-                position: 'absolute',
-                left: `${left}px`,
-                top: `${top}px`,
-                minWidth: `${coverWidth}px`,
-                height: `${height}px`,
-                lineHeight: computedLineHeight,
-                paddingTop: `${patchPaddingTop}px`,
-                paddingLeft: '1px',
-                paddingRight: '1px',
-                paddingBottom: 0,
-                backgroundColor: patch.id.startsWith('insert_') ? 'transparent' : '#ffffff',
-                zIndex: 26,
-                pointerEvents: 'none',
-                display: 'block',
-                margin: 0,
-                boxSizing: 'border-box',
-                overflow: 'visible',
-                whiteSpace: 'pre',
-                fontSize: `${fontSizePx}px`,
-                fontFamily: typo.family,
-                fontWeight: typo.fontWeight,
-                fontStyle: typo.fontStyle,
-                textDecoration: patch.underlined ? 'underline' : 'none',
-                color: colorStr,
-              }}
-            >
-              {patch.text}
-            </div>
+            <React.Fragment key={patch.id}>
+              {!isInsertPatch && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: `${left - 1}px`,
+                    top: `${top - 1}px`,
+                    width: `${width + 2}px`,
+                    height: `${height + 2}px`,
+                    backgroundColor: '#ffffff',
+                    zIndex: 25,
+                    pointerEvents: 'none',
+                  }}
+                />
+              )}
+              <div
+                className="optimistic-text-patch"
+                style={{
+                  position: 'absolute',
+                  left: `${left}px`,
+                  top: `${top + patchTopOffset}px`,
+                  minWidth: `${coverWidth}px`,
+                  height: `${Math.max(height - patchTopOffset, fontSizePx * 1.25)}px`,
+                  lineHeight: computedLineHeight,
+                  paddingTop: `${patchPaddingTop}px`,
+                  paddingLeft: '1px',
+                  paddingRight: '1px',
+                  paddingBottom: 0,
+                  backgroundColor: 'transparent',
+                  zIndex: 26,
+                  pointerEvents: 'none',
+                  display: 'block',
+                  margin: 0,
+                  boxSizing: 'border-box',
+                  overflow: 'visible',
+                  whiteSpace: 'pre',
+                  fontSize: `${fontSizePx}px`,
+                  fontFamily: typo.family,
+                  fontWeight: typo.fontWeight,
+                  fontStyle: typo.fontStyle,
+                  textDecoration: patch.underlined ? 'underline' : 'none',
+                  color: colorStr,
+                }}
+              >
+                {patch.text}
+              </div>
+            </React.Fragment>
           );
         })}
 
@@ -897,6 +981,10 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
           color={pendingInsert.color}
           pageWidth={pageMeta?.width || 595.28}
           pageHeight={pageMeta?.height || 841.89}
+          snapTargets={{
+            xs: Array.from(new Set(pageObjects.map((o) => Math.round((o.boundingBox?.x || 0) * 10) / 10))),
+            ys: Array.from(new Set(pageObjects.map((o) => Math.round((o.boundingBox?.y || 0) * 10) / 10))),
+          }}
           onLiveChange={onLiveTextChange}
           onCommit={(txt) => onCommitPendingText?.(txt)}
           onCancel={() => onCancelPendingText?.()}
@@ -904,6 +992,65 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
             onRelocatePendingText?.(newX, newY);
           }}
         />
+      )}
+
+      {/* Interactive Placement Overlay for Newly Added Image */}
+      {pendingNewImage && pendingNewImage.pageNum === pageNum && (
+        <div
+          className="image-object-overlay selected-image"
+          style={{
+            position: 'absolute',
+            left: `${pendingNewImage.x * scale}px`,
+            top: `${pendingNewImage.y * scale}px`,
+            width: `${pendingNewImage.width * scale}px`,
+            height: `${pendingNewImage.height * scale}px`,
+            zIndex: 38,
+            cursor: 'move',
+            touchAction: 'none',
+            boxSizing: 'border-box',
+          }}
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => onPointerDownNewImage?.(e, 'move')}
+        >
+          <img
+            src={pendingNewImage.previewUrl}
+            alt="New image placement preview"
+            style={{
+              width: '100%',
+              height: '100%',
+              objectFit: 'contain',
+              pointerEvents: 'none',
+              background: 'transparent',
+              borderRadius: '2px',
+              display: 'block',
+            }}
+            draggable={false}
+          />
+          <div className="image-badge">
+            <ImageIcon size={10} />
+            <span>New Image</span>
+          </div>
+          <div
+            className="resize-handle-corner resize-handle-nw"
+            onPointerDown={(e) => onPointerDownNewImage?.(e, 'nw')}
+            title="Drag to resize"
+          />
+          <div
+            className="resize-handle-corner resize-handle-ne"
+            onPointerDown={(e) => onPointerDownNewImage?.(e, 'ne')}
+            title="Drag to resize"
+          />
+          <div
+            className="resize-handle-corner resize-handle-se"
+            onPointerDown={(e) => onPointerDownNewImage?.(e, 'se')}
+            title="Drag to resize"
+          />
+          <div
+            className="resize-handle-corner resize-handle-sw"
+            onPointerDown={(e) => onPointerDownNewImage?.(e, 'sw')}
+            title="Drag to resize"
+          />
+        </div>
       )}
     </div>
   );
@@ -913,6 +1060,7 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
 // Continuous Multi-Page PDF Viewer Component
 // ---------------------------------------------------------------------------
 interface PdfViewerProps {
+  sessionId?: string;
   pdfUrl: string;
   pdfDoc?: any;
   onPdfDocLoaded?: (doc: any) => void;
@@ -943,14 +1091,19 @@ interface PdfViewerProps {
     fontWeight?: string
   ) => Promise<void>;
   onDeleteImage?: (boundingBox: any, pageNumber?: number) => Promise<void>;
-  onReplaceImage?: (boundingBox: any, file: File) => Promise<void>;
+  onReplaceImage?: (boundingBox: any, file: File) => Promise<boolean | void>;
   onAdjustImage?: (
     originalBoundingBox: any,
     newBoundingBox: any,
     file?: File | Blob | null,
     cropBox?: any,
     pageNumber?: number
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
+  onInsertImage?: (
+    pageNumber: number,
+    boundingBox: any,
+    file: File | Blob
+  ) => Promise<boolean | void>;
   onRedactArea?: (boundingBox: any, pageNumber?: number) => Promise<void>;
   onActiveEditChange?: (isEditing: boolean) => void;
   isAddTextMode?: boolean;
@@ -971,6 +1124,7 @@ interface PdfViewerProps {
 }
 
 export const PdfViewer: React.FC<PdfViewerProps> = ({
+  sessionId,
   pdfUrl,
   pdfDoc: externalPdfDoc,
   onPdfDocLoaded,
@@ -991,6 +1145,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   onDeleteImage,
   onReplaceImage,
   onAdjustImage,
+  onInsertImage,
   onRedactArea,
   onActiveEditChange,
   isAddTextMode = false,
@@ -1002,6 +1157,30 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   const isMobile = externalIsMobile ?? (typeof window !== 'undefined' ? window.innerWidth <= 768 : false);
   const { showToast } = useToast();
   const imageFileInputRef = useRef<HTMLInputElement>(null);
+  const newImageFileInputRef = useRef<HTMLInputElement>(null);
+  const imageFetchSeqRef = useRef<number>(0);
+  const managedBlobUrlsRef = useRef<Set<string>>(new Set());
+
+  const registerBlobUrl = useCallback((url: string | null | undefined) => {
+    if (url && url.startsWith('blob:')) {
+      managedBlobUrlsRef.current.add(url);
+    }
+  }, []);
+
+  const revokeBlobUrl = useCallback((url: string | null | undefined) => {
+    if (url && url.startsWith('blob:') && managedBlobUrlsRef.current.has(url)) {
+      URL.revokeObjectURL(url);
+      managedBlobUrlsRef.current.delete(url);
+    }
+  }, []);
+
+  useEffect(() => {
+    const urls = managedBlobUrlsRef.current;
+    return () => {
+      urls.forEach((u) => URL.revokeObjectURL(u));
+      urls.clear();
+    };
+  }, []);
 
   const [pdfDoc, setPdfDoc] = useState<any>(externalPdfDoc || null);
   const [activeFontFamily, setActiveFontFamily] = useState<string>('Helvetica');
@@ -1015,6 +1194,10 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
 
   // Active in-place editing state
   const [activeObj, setActiveObj] = useState<EditableText | null>(null);
+  const activeObjRef = useRef<EditableText | null>(null);
+  useEffect(() => {
+    activeObjRef.current = activeObj;
+  }, [activeObj]);
   const [activeSelectionRange, setActiveSelectionRange] = useState<[number, number] | undefined>(undefined);
   const [activeText, setActiveText] = useState<string>('');
   const [activeColor, setActiveColor] = useState<string>('');
@@ -1026,6 +1209,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   const [selectedImage, setSelectedImage] = useState<ImageObject | null>(null);
   const [adjustmentState, setAdjustmentState] = useState<ImageAdjustmentState | null>(null);
   const [activeSnapshotUrl, setActiveSnapshotUrl] = useState<string | null>(null);
+  const [pendingNewImage, setPendingNewImage] = useState<PendingNewImage | null>(null);
   const [isCropModalOpen, setIsCropModalOpen] = useState<boolean>(false);
   const [dismissedScannedPages, setDismissedScannedPages] = useState<Set<number>>(new Set());
   const [isUnderlined, setIsUnderlined] = useState<boolean>(false);
@@ -1111,10 +1295,16 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       setActiveObj(null);
     }
     if (pendingInsert) {
-      const currentText = currentEditingTextRef.current !== undefined ? currentEditingTextRef.current : pendingInsert.text;
-      // Relocate box to newly clicked location preserving whatever the user typed!
-      setPendingInsert((prev) => (prev ? { ...prev, x, y, pageNum, text: currentText } : null));
-      return;
+      const currentText = (currentEditingTextRef.current !== undefined ? currentEditingTextRef.current : pendingInsert.text).trim();
+      if (currentText) {
+        // Stick current text right where it is, then place a fresh box at the new click!
+        handleCommitPendingText(currentText, true);
+      } else {
+        // Empty box: just move it to the newly clicked location
+        const centeredY = Math.max(8, Math.round((y - pendingInsert.fontSize * 0.6) * 10) / 10);
+        setPendingInsert((prev) => (prev ? { ...prev, x, y: centeredY, pageNum } : null));
+        return;
+      }
     }
     setSelectedImage(null);
     setAdjustmentState(null);
@@ -1154,9 +1344,11 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       detectedColor = `#${Math.round(rgb[0] * 255).toString(16).padStart(2, '0')}${Math.round(rgb[1] * 255).toString(16).padStart(2, '0')}${Math.round(rgb[2] * 255).toString(16).padStart(2, '0')}`;
     }
 
+    const centeredY = Math.max(8, Math.round((y - detectedSize * 0.6) * 10) / 10);
+
     setPendingInsert({
       x,
-      y,
+      y: centeredY,
       pageNum,
       text: '',
       fontSize: detectedSize,
@@ -1172,13 +1364,13 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     onActiveEditChange?.(true);
   };
 
-  const handleCommitPendingText = async (overrideText?: string) => {
+  const handleCommitPendingText = async (overrideText?: string, keepAddMode: boolean = false) => {
     const textToInsert = (overrideText !== undefined ? overrideText : currentEditingTextRef.current || pendingInsert?.text || '').trim();
     if (!pendingInsert || !textToInsert) {
       setPendingInsert(null);
       currentEditingTextRef.current = '';
       onActiveEditChange?.(false);
-      if (isAddTextMode) {
+      if (isAddTextMode && !keepAddMode) {
         onExitAddTextMode?.();
       }
       return;
@@ -1190,7 +1382,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     setPendingInsert(null);
     currentEditingTextRef.current = '';
     onActiveEditChange?.(false);
-    if (isAddTextMode) {
+    if (isAddTextMode && !keepAddMode) {
       onExitAddTextMode?.();
     }
 
@@ -1279,6 +1471,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
           cMapUrl: '/cmaps/',
           cMapPacked: true,
           standardFontDataUrl: '/standard_fonts/',
+          wasmUrl: '/wasm/',
         });
         const doc = await loadingTask.promise;
         if (!isCancelled) {
@@ -1400,7 +1593,8 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     const origSize = Math.round((obj.font?.size || 10) * 10) / 10;
     const fontSize = activeFontSize !== origSize ? activeFontSize : undefined;
     const origFont = obj.font?.family || 'Helvetica';
-    const newFontFamily = activeFontFamily !== origFont ? activeFontFamily : undefined;
+    const cleanActiveFont = normalizeCanonicalFontFamily(activeFontFamily);
+    const newFontFamily = cleanActiveFont !== origFont ? cleanActiveFont : undefined;
     const isUnderlineModified = isUnderlined !== origUnderlinedRef.current;
     const isWeightModified = activeFontWeight !== origFontWeightRef.current;
     const newFontWeight = isWeightModified ? activeFontWeight : undefined;
@@ -1454,9 +1648,10 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
 
   // Start in-place edit
   const handleStartEdit = (obj: EditableText, selectionRange?: [number, number]) => {
-    if (activeObj && activeObj.id !== obj.id) {
-      const prevObj = activeObj;
-      const prevText = currentEditingTextRef.current || activeText;
+    if (activeObjRef.current && activeObjRef.current.id !== obj.id) {
+      const prevObj = activeObjRef.current;
+      const prevText = currentEditingTextRef.current;
+      activeObjRef.current = null;
       commitObject(prevObj, prevText);
     }
     setActiveSelectionRange(selectionRange);
@@ -1508,9 +1703,10 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   };
 
   const handleCommit = async (overrideText?: string) => {
-    if (!activeObj) return;
-    const objToCommit = activeObj;
-    const textToCommit = overrideText !== undefined ? overrideText : (currentEditingTextRef.current || activeText);
+    const objToCommit = activeObjRef.current;
+    if (!objToCommit) return;
+    activeObjRef.current = null;
+    const textToCommit = overrideText !== undefined ? overrideText : currentEditingTextRef.current;
 
     setActiveObj(null);
     setActiveSelectionRange(undefined);
@@ -1596,8 +1792,33 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     }
   };
 
-  // Image Selection with Canvas Snapshot
+  // Track active blob URLs outside React state updaters (StrictMode-safe)
+  const activeSnapshotUrlRef = useRef<string | null>(null);
+  const adjustmentPreviewUrlRef = useRef<string | null>(null);
+  const pendingNewImageUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    activeSnapshotUrlRef.current = activeSnapshotUrl;
+  }, [activeSnapshotUrl]);
+
+  useEffect(() => {
+    adjustmentPreviewUrlRef.current = adjustmentState?.previewUrl ?? null;
+  }, [adjustmentState?.previewUrl]);
+
+  useEffect(() => {
+    pendingNewImageUrlRef.current = pendingNewImage?.previewUrl ?? null;
+  }, [pendingNewImage?.previewUrl]);
+
+  // Image Selection with Canvas Snapshot + crisp background native PNG fetch
   const handleSelectImageWithSnapshot = (img: ImageObject, snapshotUrl: string | null) => {
+    const seq = ++imageFetchSeqRef.current;
+    if (pendingNewImage) {
+      revokeBlobUrl(pendingNewImageUrlRef.current);
+      setPendingNewImage(null);
+    }
+    revokeBlobUrl(adjustmentPreviewUrlRef.current);
+    revokeBlobUrl(activeSnapshotUrlRef.current);
+
     setSelectedImage(img);
     setActiveSnapshotUrl(snapshotUrl);
     setAdjustmentState({
@@ -1611,76 +1832,72 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       isModified: false,
     });
     setActiveObj(null);
+
+    if (sessionId) {
+      const targetPage = img.pageNumber || currentPage;
+      const url = getPdfImageUrl(sessionId, targetPage, img.xref ?? 0, img.boundingBox);
+      fetch(url)
+        .then((res) => (res.ok ? res.blob() : null))
+        .then((blob) => {
+          if (!blob || seq !== imageFetchSeqRef.current) return;
+          const cleanUrl = URL.createObjectURL(blob);
+          registerBlobUrl(cleanUrl);
+          revokeBlobUrl(activeSnapshotUrlRef.current);
+          activeSnapshotUrlRef.current = cleanUrl;
+          setActiveSnapshotUrl(cleanUrl);
+        })
+        .catch(() => {
+          // Keep canvas snapshot fallback silently
+        });
+    }
   };
 
-  // Interactive Drag & Proportional Resize Pointer Listener
-  const handlePointerDownImage = (
+  // Shared pointer drag & proportional resize helper for selected and newly added images
+  const startImageBoxDrag = (
     e: React.PointerEvent,
-    dragType: 'move' | 'nw' | 'ne' | 'se' | 'sw'
+    dragType: 'move' | 'nw' | 'ne' | 'se' | 'sw',
+    initialBox: { x: number; y: number; width: number; height: number },
+    onUpdate: (nextBox: { x: number; y: number; width: number; height: number }) => void
   ) => {
-    e.stopPropagation();
-    e.preventDefault();
-    if (!adjustmentState) return;
-
     const startClientX = e.clientX;
     const startClientY = e.clientY;
-    const initialBox = {
-      x: adjustmentState.x,
-      y: adjustmentState.y,
-      width: adjustmentState.width,
-      height: adjustmentState.height,
-    };
     const aspect = Math.max(0.1, initialBox.width / (initialBox.height || 1));
 
     const handlePointerMove = (moveEvt: PointerEvent) => {
       const deltaX = (moveEvt.clientX - startClientX) / scale;
       const deltaY = (moveEvt.clientY - startClientY) / scale;
 
-      setAdjustmentState((prev) => {
-        if (!prev) return null;
-        let nextX = initialBox.x;
-        let nextY = initialBox.y;
-        let nextW = initialBox.width;
-        let nextH = initialBox.height;
+      let nextX = initialBox.x;
+      let nextY = initialBox.y;
+      let nextW = initialBox.width;
+      let nextH = initialBox.height;
 
-        if (dragType === 'move') {
-          nextX = Math.round((initialBox.x + deltaX) * 10) / 10;
-          nextY = Math.round((initialBox.y + deltaY) * 10) / 10;
-        } else if (dragType === 'se') {
-          // Bottom-Right handle
-          nextW = Math.max(15, Math.round((initialBox.width + deltaX) * 10) / 10);
-          nextH = Math.max(10, Math.round((nextW / aspect) * 10) / 10);
-        } else if (dragType === 'sw') {
-          // Bottom-Left handle
-          const maxDelta = initialBox.width - 15;
-          const clamped = Math.min(maxDelta, deltaX);
-          nextX = Math.round((initialBox.x + clamped) * 10) / 10;
-          nextW = Math.max(15, Math.round((initialBox.width - clamped) * 10) / 10);
-          nextH = Math.max(10, Math.round((nextW / aspect) * 10) / 10);
-        } else if (dragType === 'ne') {
-          // Top-Right handle
-          nextW = Math.max(15, Math.round((initialBox.width + deltaX) * 10) / 10);
-          nextH = Math.max(10, Math.round((nextW / aspect) * 10) / 10);
-          nextY = Math.round((initialBox.y + initialBox.height - nextH) * 10) / 10;
-        } else if (dragType === 'nw') {
-          // Top-Left handle
-          const maxDelta = initialBox.width - 15;
-          const clamped = Math.min(maxDelta, deltaX);
-          nextX = Math.round((initialBox.x + clamped) * 10) / 10;
-          nextW = Math.max(15, Math.round((initialBox.width - clamped) * 10) / 10);
-          nextH = Math.max(10, Math.round((nextW / aspect) * 10) / 10);
-          nextY = Math.round((initialBox.y + initialBox.height - nextH) * 10) / 10;
-        }
+      if (dragType === 'move') {
+        nextX = Math.round((initialBox.x + deltaX) * 10) / 10;
+        nextY = Math.round((initialBox.y + deltaY) * 10) / 10;
+      } else if (dragType === 'se') {
+        nextW = Math.max(15, Math.round((initialBox.width + deltaX) * 10) / 10);
+        nextH = Math.max(10, Math.round((nextW / aspect) * 10) / 10);
+      } else if (dragType === 'sw') {
+        const maxDelta = initialBox.width - 15;
+        const clamped = Math.min(maxDelta, deltaX);
+        nextX = Math.round((initialBox.x + clamped) * 10) / 10;
+        nextW = Math.max(15, Math.round((initialBox.width - clamped) * 10) / 10);
+        nextH = Math.max(10, Math.round((nextW / aspect) * 10) / 10);
+      } else if (dragType === 'ne') {
+        nextW = Math.max(15, Math.round((initialBox.width + deltaX) * 10) / 10);
+        nextH = Math.max(10, Math.round((nextW / aspect) * 10) / 10);
+        nextY = Math.round((initialBox.y + initialBox.height - nextH) * 10) / 10;
+      } else if (dragType === 'nw') {
+        const maxDelta = initialBox.width - 15;
+        const clamped = Math.min(maxDelta, deltaX);
+        nextX = Math.round((initialBox.x + clamped) * 10) / 10;
+        nextW = Math.max(15, Math.round((initialBox.width - clamped) * 10) / 10);
+        nextH = Math.max(10, Math.round((nextW / aspect) * 10) / 10);
+        nextY = Math.round((initialBox.y + initialBox.height - nextH) * 10) / 10;
+      }
 
-        return {
-          ...prev,
-          x: nextX,
-          y: nextY,
-          width: nextW,
-          height: nextH,
-          isModified: true,
-        };
-      });
+      onUpdate({ x: nextX, y: nextY, width: nextW, height: nextH });
     };
 
     const handlePointerUp = () => {
@@ -1692,8 +1909,34 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     window.addEventListener('pointerup', handlePointerUp);
   };
 
+  // Interactive Drag & Proportional Resize Pointer Listener
+  const handlePointerDownImage = (
+    e: React.PointerEvent,
+    dragType: 'move' | 'nw' | 'ne' | 'se' | 'sw'
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (!adjustmentState) return;
+    startImageBoxDrag(e, dragType, adjustmentState, (nextBox) => {
+      setAdjustmentState((prev) => (prev ? { ...prev, ...nextBox, isModified: true } : null));
+    });
+  };
+
+  const handlePointerDownNewImage = (
+    e: React.PointerEvent,
+    dragType: 'move' | 'nw' | 'ne' | 'se' | 'sw'
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (!pendingNewImage) return;
+    startImageBoxDrag(e, dragType, pendingNewImage, (nextBox) => {
+      setPendingNewImage((prev) => (prev ? { ...prev, ...nextBox } : null));
+    });
+  };
+
   const handleResetAdjustment = () => {
     if (!selectedImage) return;
+    revokeBlobUrl(adjustmentState?.previewUrl);
     setAdjustmentState({
       x: selectedImage.boundingBox.x,
       y: selectedImage.boundingBox.y,
@@ -1706,12 +1949,27 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     });
   };
 
+  const handleCancelSelectedImage = useCallback(() => {
+    imageFetchSeqRef.current++;
+    revokeBlobUrl(adjustmentState?.previewUrl);
+    revokeBlobUrl(activeSnapshotUrl);
+    setSelectedImage(null);
+    setAdjustmentState(null);
+    setActiveSnapshotUrl(null);
+  }, [activeSnapshotUrl, adjustmentState?.previewUrl, revokeBlobUrl]);
+
+  const handleCancelNewImage = useCallback(() => {
+    revokeBlobUrl(pendingNewImage?.previewUrl);
+    setPendingNewImage(null);
+  }, [pendingNewImage?.previewUrl, revokeBlobUrl]);
+
   const handleSaveAdjustment = async () => {
     if (!selectedImage || !adjustmentState) return;
     try {
       const pageNum = selectedImage.pageNumber || currentPage;
+      let ok: boolean | void = true;
       if (onAdjustImage) {
-        await onAdjustImage(
+        ok = await onAdjustImage(
           selectedImage.boundingBox,
           {
             x: adjustmentState.x,
@@ -1726,20 +1984,71 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       } else if (adjustmentState.replacementFile && onReplaceImage) {
         await onReplaceImage(selectedImage.boundingBox, adjustmentState.replacementFile as File);
       }
-      setSelectedImage(null);
-      setAdjustmentState(null);
-      setActiveSnapshotUrl(null);
+      if (ok !== false) {
+        handleCancelSelectedImage();
+      }
     } catch {
-      showToast('Failed to save logo changes. Please try again.', 'error');
+      showToast('Failed to save image changes. Please try again.', 'error');
     }
   };
 
-  const handleApplyCrop = (croppedBlob: Blob, cropBoxData: any) => {
+  const handleSaveNewImage = async () => {
+    if (!pendingNewImage || !onInsertImage) return;
+    try {
+      const ok = await onInsertImage(
+        pendingNewImage.pageNum,
+        {
+          x: pendingNewImage.x,
+          y: pendingNewImage.y,
+          width: pendingNewImage.width,
+          height: pendingNewImage.height,
+        },
+        pendingNewImage.file
+      );
+      if (ok !== false) {
+        handleCancelNewImage();
+      }
+    } catch {
+      showToast('Failed to insert image. Please try again.', 'error');
+    }
+  };
+
+  const handleApplyCrop = (
+    croppedBlob: Blob,
+    cropBoxData: CropBoxData,
+    croppedAspect?: number,
+    meta?: { rotation: number }
+  ) => {
     const preview = URL.createObjectURL(croppedBlob);
+    registerBlobUrl(preview);
+    const rot = meta?.rotation || 0;
+
+    if (pendingNewImage) {
+      revokeBlobUrl(pendingNewImageUrlRef.current);
+      pendingNewImageUrlRef.current = preview;
+      setPendingNewImage((prev) => {
+        if (!prev) return null;
+        const nextBox = computeCroppedPdfBox(prev, cropBoxData, croppedAspect, rot);
+        return {
+          ...prev,
+          ...nextBox,
+          file: croppedBlob,
+          previewUrl: preview,
+          cropBox: cropBoxData,
+        };
+      });
+      setIsCropModalOpen(false);
+      return;
+    }
+
+    revokeBlobUrl(adjustmentPreviewUrlRef.current);
+    adjustmentPreviewUrlRef.current = preview;
     setAdjustmentState((prev) => {
       if (!prev) return null;
+      const nextBox = computeCroppedPdfBox(prev, cropBoxData, croppedAspect, rot);
       return {
         ...prev,
+        ...nextBox,
         replacementFile: croppedBlob,
         previewUrl: preview,
         cropBox: cropBoxData,
@@ -1755,29 +2064,122 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     try {
       const pageNum = (selectedImage as any).pageNumber || currentPage;
       await onDeleteImage(selectedImage.boundingBox, pageNum);
-      setSelectedImage(null);
-      setAdjustmentState(null);
-      setActiveSnapshotUrl(null);
+      handleCancelSelectedImage();
     } catch {
       showToast('Failed to delete image', 'error');
     }
   };
 
-  const handleImageFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !selectedImage) return;
-    const preview = URL.createObjectURL(file);
-    setAdjustmentState((prev) => {
-      if (!prev) return null;
-      return {
-        ...prev,
-        replacementFile: file,
-        previewUrl: preview,
-        isModified: true,
-      };
-    });
     if (imageFileInputRef.current) imageFileInputRef.current.value = '';
+    if (!file || (!selectedImage && !pendingNewImage)) return;
+
+    try {
+      const { uploadFile, previewUrl, aspect } = await prepareImageForPdf(file);
+      registerBlobUrl(previewUrl);
+
+      if (pendingNewImage) {
+        revokeBlobUrl(pendingNewImageUrlRef.current);
+        pendingNewImageUrlRef.current = previewUrl;
+        setPendingNewImage((prev) => {
+          if (!prev) return null;
+          const nextH =
+            aspect > 0 ? Math.max(12, Math.round((prev.width / aspect) * 10) / 10) : prev.height;
+          return {
+            ...prev,
+            height: nextH,
+            file: uploadFile,
+            previewUrl,
+            cropBox: null,
+          };
+        });
+        return;
+      }
+
+      revokeBlobUrl(adjustmentPreviewUrlRef.current);
+      adjustmentPreviewUrlRef.current = previewUrl;
+      setAdjustmentState((prev) => {
+        if (!prev) return null;
+        const nextH =
+          aspect > 0 ? Math.max(12, Math.round((prev.width / aspect) * 10) / 10) : prev.height;
+        return {
+          ...prev,
+          height: nextH,
+          replacementFile: uploadFile,
+          previewUrl,
+          cropBox: null,
+          isModified: true,
+        };
+      });
+    } catch (err: any) {
+      showToast(err?.message || 'Could not load image file.', 'error');
+    }
   };
+
+  const handleNewImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (newImageFileInputRef.current) newImageFileInputRef.current.value = '';
+    if (!file) return;
+
+    try {
+      const { uploadFile, previewUrl, aspect } = await prepareImageForPdf(file);
+      registerBlobUrl(previewUrl);
+
+      const activePageMeta =
+        pages?.find((p) => p.page === currentPage) || { page: currentPage, width: 595.28, height: 841.89 };
+      const pageW = activePageMeta.width || 595.28;
+      const pageH = activePageMeta.height || 841.89;
+
+      let defaultW = Math.round(Math.min(pageW * 0.34, 210));
+      let defaultH = Math.round((defaultW / Math.max(0.1, aspect)) * 10) / 10;
+      const maxH = pageH * 0.42;
+      if (defaultH > maxH) {
+        defaultH = Math.round(maxH);
+        defaultW = Math.max(24, Math.round(defaultH * aspect * 10) / 10);
+      }
+
+      const defaultX = Math.max(12, Math.round(((pageW - defaultW) / 2) * 10) / 10);
+      const defaultY = Math.max(24, Math.round((pageH * 0.22) * 10) / 10);
+
+      handleCancelSelectedImage();
+      setActiveObj(null);
+      setPendingInsert(null);
+      onExitAddTextMode?.();
+
+      setPendingNewImage({
+        pageNum: currentPage,
+        x: defaultX,
+        y: defaultY,
+        width: defaultW,
+        height: defaultH,
+        file: uploadFile,
+        previewUrl,
+        cropBox: null,
+      });
+    } catch (err: any) {
+      showToast(err?.message || 'Could not load image file.', 'error');
+    }
+  };
+
+  useEffect(() => {
+    const handleEscImage = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || isCropModalOpen) return;
+      if (pendingNewImage) {
+        handleCancelNewImage();
+      } else if (selectedImage) {
+        handleCancelSelectedImage();
+      }
+    };
+    window.addEventListener('keydown', handleEscImage);
+    return () => window.removeEventListener('keydown', handleEscImage);
+  }, [
+    isCropModalOpen,
+    pendingNewImage,
+    selectedImage,
+    handleCancelNewImage,
+    handleCancelSelectedImage,
+  ]);
 
   // Determine list of pages to render
   const numPages = totalPages || pages?.length || 1;
@@ -1866,7 +2268,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       )}
 
       {/* 3. Default Document Action Subbar (Desktop only) */}
-      {!isMobile && !activeObj && !selectedImage && !pendingInsert && (
+      {!isMobile && !activeObj && !selectedImage && !pendingInsert && !pendingNewImage && (
         <div
           className="pdf-editor-subbar pdf-default-subbar"
           id="pdf-default-subbar"
@@ -1896,12 +2298,30 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
               </button>
             )}
 
+            {onInsertImage && (
+              <button
+                type="button"
+                className="btn-subbar-add-text"
+                onClick={() => {
+                  setPendingInsert(null);
+                  onExitAddTextMode?.();
+                  newImageFileInputRef.current?.click();
+                }}
+                id="btn-subbar-add-image"
+                aria-label="Add image"
+                title="Insert a new image onto the current page"
+              >
+                <ImageIcon size={14} />
+                <span>Add Image</span>
+              </button>
+            )}
+
             <div className="subbar-divider" />
 
             <span className="subbar-idle-hint">
               {isAddTextMode
-                ? 'Click or tap anywhere on the document to place text'
-                : 'Click any text in the PDF to edit directly'}
+                ? 'Click anywhere on the page to place text · Esc to exit'
+                : 'Click any text or image to edit · Add Text or Image from the bar'}
             </span>
           </div>
 
@@ -1919,9 +2339,10 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         </div>
       )}
 
-      {/* Docked Contextual Subbar for Logo / Image Adjustment */}
-      {selectedImage && (
+      {/* Docked Contextual Subbar for Image Adjustment / Insertion */}
+      {selectedImage && !pendingNewImage && (
         <ImageEditorSubbar
+          mode="edit"
           selectedImage={selectedImage}
           adjustmentState={adjustmentState}
           onOpenCrop={() => setIsCropModalOpen(true)}
@@ -1929,28 +2350,47 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
           onReset={handleResetAdjustment}
           onDelete={handleDeleteSelectedImage}
           onSave={handleSaveAdjustment}
-          onCancel={() => {
-            setSelectedImage(null);
-            setAdjustmentState(null);
-            setActiveSnapshotUrl(null);
-          }}
+          onCancel={handleCancelSelectedImage}
           isSubmitting={isProcessing}
         />
       )}
 
-      {/* Hidden Image Upload Input */}
+      {pendingNewImage && (
+        <ImageEditorSubbar
+          mode="insert"
+          adjustmentState={{ ...pendingNewImage, isModified: true }}
+          onOpenCrop={() => setIsCropModalOpen(true)}
+          onReplaceClick={() => imageFileInputRef.current?.click()}
+          onSave={handleSaveNewImage}
+          onCancel={handleCancelNewImage}
+          isSubmitting={isProcessing}
+        />
+      )}
+
+      {/* Hidden Image Upload Inputs */}
       <input
         ref={imageFileInputRef}
         type="file"
-        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+        accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/svg+xml"
         style={{ display: 'none' }}
         onChange={handleImageFileChange}
+      />
+      <input
+        ref={newImageFileInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/svg+xml"
+        style={{ display: 'none' }}
+        onChange={handleNewImageFileChange}
       />
 
       {/* Image Crop Modal */}
       <ImageCropModal
         isOpen={isCropModalOpen}
-        imageUrl={adjustmentState?.previewUrl || activeSnapshotUrl || ''}
+        imageUrl={
+          pendingNewImage
+            ? pendingNewImage.previewUrl
+            : adjustmentState?.previewUrl || activeSnapshotUrl || ''
+        }
         onClose={() => setIsCropModalOpen(false)}
         onApplyCrop={handleApplyCrop}
       />
@@ -1960,13 +2400,11 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         className="canvas-viewport"
         id="canvas-viewport"
         onClick={() => {
-          if (activeObj) {
+          if (activeObjRef.current) {
             handleCommit();
           }
-          if (!adjustmentState?.isModified) {
-            setSelectedImage(null);
-            setAdjustmentState(null);
-            setActiveSnapshotUrl(null);
+          if (!adjustmentState?.isModified && !pendingNewImage) {
+            handleCancelSelectedImage();
           }
         }}
       >
@@ -2017,6 +2455,8 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
               selectedImage={selectedImage}
               adjustmentState={adjustmentState}
               activeSnapshotUrl={activeSnapshotUrl}
+              pendingNewImage={pendingNewImage}
+              onPointerDownNewImage={handlePointerDownNewImage}
               activeMatchKey={activeMatchKey || null}
               allSearchMatchIds={allSearchMatchIds}
               searchQuery={searchQuery}

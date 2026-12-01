@@ -1,6 +1,6 @@
 """REST API Endpoints for PDF Operations."""
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 from typing import Optional
 from ..services.pdf_service import PDFService
@@ -346,6 +346,59 @@ async def redact_content(req: RedactRequest):
         raise HTTPException(status_code=404, detail="Session not found.")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error executing redaction: {e}")
+
+
+@router.get("/image/{session_id}/{page_number}/{xref}")
+async def get_embedded_image(
+    session_id: str,
+    page_number: int,
+    xref: int,
+    x: Optional[float] = None,
+    y: Optional[float] = None,
+    width: Optional[float] = None,
+    height: Optional[float] = None,
+):
+    """Return a clean high-resolution PNG of an embedded page image for editing/cropping."""
+    try:
+        bbox = None
+        if x is not None and y is not None and width is not None and height is not None:
+            bbox = {"x": x, "y": y, "width": width, "height": height}
+        img_bytes = service.get_embedded_image(session_id, page_number, xref, bbox)
+        return Response(
+            content=img_bytes,
+            media_type="image/png",
+            headers={"Cache-Control": "no-store"},
+        )
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    except ValueError as ve:
+        raise HTTPException(status_code=404, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error extracting image: {e}")
+
+
+@router.post("/insert-image")
+async def insert_image(
+    sessionId: str = Form(...),
+    page: int = Form(1),
+    boundingBox: str = Form(...),
+    file: UploadFile = File(...),
+):
+    """Insert a new uploaded image onto a PDF page at boundingBox."""
+    try:
+        import json
+        box_data = json.loads(boundingBox)
+        file_bytes = await file.read()
+        result = service.insert_image(sessionId, page, box_data, file_bytes)
+        if not result.get("success"):
+            raise HTTPException(status_code=400, detail=result.get("error", "Failed to insert image"))
+        return result
+    except HTTPException:
+        raise
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error inserting image: {e}")
 
 
 @router.get("/download/{session_id}")

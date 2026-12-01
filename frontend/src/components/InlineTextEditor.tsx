@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Move, Check, X } from 'lucide-react';
 import type { FontInfo } from '../types/pdf';
+import { computeAlignedTextMetrics, resolveCssFontFamily } from '../utils/textMetrics';
 
 export interface InlineTextEditorProps {
   initialText: string;
@@ -23,38 +24,6 @@ export interface InlineTextEditorProps {
   onCancel: () => void;
   onRelocate?: (newLeftPx: number, newTopPx: number) => void;
   isNew?: boolean;
-}
-
-/**
- * Resolve any PDF font name into standard web/system font families so bold (700)
- * and normal (400) font weights render cleanly and visibly in the browser.
- */
-function resolveCssFontFamily(fontName?: string): string {
-  if (!fontName) return 'Helvetica, Arial, sans-serif';
-  const clean = fontName.replace(/['"]/g, '').trim();
-  const lower = clean.toLowerCase();
-  if (lower.includes('times')) {
-    return `"${clean}", "Times New Roman", Times, Georgia, serif`;
-  }
-  if (lower.includes('courier')) {
-    return `"${clean}", "Courier New", Courier, monospace`;
-  }
-  if (lower.includes('calibri')) {
-    return `"${clean}", Calibri, Candara, Arial, sans-serif`;
-  }
-  if (lower.includes('segoe')) {
-    return `"${clean}", "Segoe UI", Arial, sans-serif`;
-  }
-  if (lower.includes('georgia')) {
-    return `"${clean}", Georgia, Cambria, serif`;
-  }
-  if (lower.includes('verdana')) {
-    return `"${clean}", Verdana, Geneva, sans-serif`;
-  }
-  if (lower.includes('arial') || lower.includes('helvetica')) {
-    return `"${clean}", Arial, Helvetica, sans-serif`;
-  }
-  return `"${clean}", Helvetica, Arial, sans-serif`;
 }
 
 export const InlineTextEditor: React.FC<InlineTextEditorProps> = ({
@@ -85,6 +54,14 @@ export const InlineTextEditor: React.FC<InlineTextEditorProps> = ({
   const isCommittedRef = useRef<boolean>(false);
   const isPointerDownInsideRef = useRef<boolean>(false);
   const isDraggingRef = useRef<boolean>(false);
+  const textRef = useRef<string>(text);
+  const onCommitRef = useRef(onCommit);
+  const onCancelRef = useRef(onCancel);
+  useEffect(() => {
+    textRef.current = text;
+    onCommitRef.current = onCommit;
+    onCancelRef.current = onCancel;
+  }, [text, onCommit, onCancel]);
   const isMobile = typeof window !== 'undefined' && window.innerWidth <= 768;
 
   const [coords, setCoords] = useState<{ x: number; y: number }>({
@@ -131,7 +108,7 @@ export const InlineTextEditor: React.FC<InlineTextEditorProps> = ({
     }
   }, [isNew, initialSelectionRange]);
 
-  // Safe outside click listener: only commits when pointerdown AND pointerup happen outside
+  // Safe outside click listener: attached once so typing never tears down listeners mid-click
   useEffect(() => {
     const handlePointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
@@ -168,6 +145,7 @@ export const InlineTextEditor: React.FC<InlineTextEditorProps> = ({
         target.closest('.pro-font-popover') ||
         target.closest('.font-family-dropdown') ||
         target.closest('.font-size-control') ||
+        target.closest('.insert-size-stepper') ||
         target.closest('.canvas-inline-drag-header') ||
         target.closest('.canvas-inline-side-grab')
       ) {
@@ -179,21 +157,23 @@ export const InlineTextEditor: React.FC<InlineTextEditorProps> = ({
         return;
       }
 
+      const curText = textRef.current;
+
       // In Add Text mode with empty text: if clicking inside PDF page, let onNewTextBoxRequest relocate it
-      if (isNew && !text.trim() && target.closest('.pdf-page-wrapper')) {
+      if (isNew && !curText.trim() && target.closest('.pdf-page-wrapper')) {
         return;
       }
 
       if (!isCommittedRef.current) {
         isCommittedRef.current = true;
         if (isNew) {
-          if (text.trim()) {
-            onCommit(text);
+          if (curText.trim()) {
+            onCommitRef.current(curText);
           } else {
-            onCancel();
+            onCancelRef.current();
           }
         } else {
-          onCommit(text);
+          onCommitRef.current(curText);
         }
       }
     };
@@ -204,7 +184,7 @@ export const InlineTextEditor: React.FC<InlineTextEditorProps> = ({
       window.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('pointerup', handlePointerUp);
     };
-  }, [text, isNew, onCommit, onCancel]);
+  }, [isNew]);
 
   // Buttery-smooth 60fps drag to reposition text without triggering heavy PDF re-renders during mouse move
   const handleDragStart = (e: React.PointerEvent) => {
@@ -246,16 +226,16 @@ export const InlineTextEditor: React.FC<InlineTextEditorProps> = ({
     window.addEventListener('pointerup', onPointerUp);
   };
 
-  // Exact matching font size. On mobile, clamp to at least 16px to prevent iOS Safari auto-zoom
+  // Exact matching font size (no artificial 10px upscale on desktop).
+  // On mobile, clamp to 16px only to prevent iOS Safari viewport auto-zoom on focus.
   const fontSizePx = isMobile
     ? Math.max(Math.round(fontSize * scale * 10) / 10, 16)
-    : Math.max(Math.round(fontSize * scale * 10) / 10, 10);
+    : Math.max(Math.round(fontSize * scale * 10) / 10, 4);
 
   const availableMaxWidth = Math.max(pageWidthPx - leftPx - 8, 40);
-  const resolvedFamily = useMemo(
-    () => resolveCssFontFamily(fontFamily || font?.family),
-    [fontFamily, font?.family]
-  );
+  const rawFamily = fontFamily || font?.family || 'Helvetica';
+  const resolvedFamily = useMemo(() => resolveCssFontFamily(rawFamily), [rawFamily]);
+  const isItalic = font?.style === 'italic';
 
   // Split into lines for multi-line support
   const lines = useMemo(() => {
@@ -267,61 +247,70 @@ export const InlineTextEditor: React.FC<InlineTextEditorProps> = ({
     return lines.reduce((longest, curr) => (curr.length > longest.length ? curr : longest), '');
   }, [lines]);
 
-  // Exact pixel measurement of the longest line using 2D canvas context
-  const textWidth = useMemo(() => {
-    try {
-      const canvas = document.createElement('canvas');
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.font = `${isBold ? 'bold' : 'normal'} ${fontSizePx}px ${resolvedFamily}`;
-        return ctx.measureText(longestLine || (isNew ? 'Type text here…' : '')).width;
-      }
-    } catch {}
-    const len = longestLine.length;
-    return len * fontSizePx * 0.6;
-  }, [longestLine, fontSizePx, isBold, resolvedFamily, isNew]);
-
-  // Dynamic width & height calculations
-  // For Add Text (isNew): comfortable typing padding with auto-expansion
-  // For in-place editing (!isNew): zero-displacement exact baseline alignment
-  const textInsetX = isNew ? 6 : 1;
-
-  // Exact baseline preservation:
-  // In PDF typography, origin[1] is the exact baseline Y.
-  // Distance from bbox top to baseline:
+  // Exact baseline distance from bbox top (in px) using PDF origin[1]
   const baselineOffsetPx = useMemo(() => {
     if (origin && origin[1] !== undefined) {
-      return (origin[1] * scale) - topPx;
+      return origin[1] * scale - topPx;
     }
-    return initialHeight ? (initialHeight * 0.80) : (fontSizePx * 0.82);
+    return initialHeight ? initialHeight * 0.8 : fontSizePx * 0.82;
   }, [origin, scale, topPx, initialHeight, fontSizePx]);
 
-  // For in-place editing (!isNew):
-  // Line-height is fontSizePx (1.0em em-box, zero half-leading!).
-  // Font ascent in web typography is ~0.78 * fontSizePx.
-  // To place the textarea glyphs at exactly baselineOffsetPx:
-  // paddingTop + 0.78 * fontSizePx = baselineOffsetPx
-  // => textInsetY = Math.max(0, baselineOffsetPx - (fontSizePx * 0.78))
-  const textInsetY = isNew
-    ? 4
-    : Math.max(0, Math.round((baselineOffsetPx - (fontSizePx * 0.78)) * 10) / 10);
+  // Match PDF's exact horizontal advance width when browser font metrics differ slightly,
+  // preventing the line from stretching past the PDF margin and pushing neighbors.
+  const letterSpacingPx = useMemo(() => {
+    if (isNew || !initialWidth || !initialText || initialText.length < 6) return 0;
+    const origMetrics = computeAlignedTextMetrics({
+      text: initialText,
+      fontSizePx,
+      fontFamily: rawFamily,
+      isBold,
+      isItalic,
+      baselineOffsetPx,
+    });
+    const diff = initialWidth - origMetrics.textWidth;
+    if (Math.abs(diff) < 1.5) return 0;
+    const perChar = diff / (initialText.length - 1);
+    return Math.round(Math.max(-1.2, Math.min(0.8, perChar)) * 1000) / 1000;
+  }, [isNew, initialWidth, initialText, fontSizePx, rawFamily, isBold, isItalic, baselineOffsetPx]);
 
-  const paddingAllowance = isNew ? 24 : 4;
+  // Subpixel-accurate Canvas 2D font metrics for width and baseline alignment
+  const alignedMetrics = useMemo(
+    () =>
+      computeAlignedTextMetrics({
+        text: longestLine || (isNew ? 'Type text here…' : ''),
+        fontSizePx,
+        fontFamily: rawFamily,
+        isBold,
+        isItalic,
+        baselineOffsetPx,
+      }),
+    [longestLine, isNew, fontSizePx, rawFamily, isBold, isItalic, baselineOffsetPx]
+  );
+
+  const spacingAdjustment = letterSpacingPx * Math.max((longestLine || '').length - 1, 0);
+  const textWidth = Math.max(0, alignedMetrics.textWidth + spacingAdjustment);
+  const textInsetX = isNew ? 6 : 2;
+  const leftShiftPx = isNew ? 0 : Math.min(2, leftPx);
+  const textInsetY = isNew ? 4 : alignedMetrics.paddingTop;
+  const topOffset = isNew ? 0 : alignedMetrics.topOffset;
+
+  const paddingAllowance = isNew ? 24 : 8;
   const minWidth = isNew
     ? 96
-    : (initialWidth ? Math.min(initialWidth, availableMaxWidth) : 24);
+    : (initialWidth ? Math.min(initialWidth + leftShiftPx, availableMaxWidth + leftShiftPx) : 24);
+  const needsHorizScroll = !isNew && Math.ceil(textWidth + paddingAllowance) > availableMaxWidth;
   const contentWidth = Math.min(
     Math.max(Math.ceil(textWidth + paddingAllowance), minWidth),
-    availableMaxWidth
+    availableMaxWidth + leftShiftPx
   );
 
   const lineHeightPx = isNew
-    ? Math.max(Math.round(fontSizePx * 1.25), 18)
-    : Math.round(fontSizePx); // 1.0em line height eliminates vertical half-leading shift!
+    ? Math.max(Math.round(fontSizePx * 1.25 * 10) / 10, 16)
+    : fontSizePx; // 1.0em exact line-height eliminates vertical half-leading shift!
 
   const contentHeight = isNew
     ? (lineCount * lineHeightPx + textInsetY * 2)
-    : (initialHeight || Math.round(fontSizePx * 1.15));
+    : Math.max(initialHeight || fontSizePx * 1.15, fontSizePx * 1.05);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Pixel-perfect precision nudging using Ctrl/Alt + Arrow keys
@@ -361,7 +350,16 @@ export const InlineTextEditor: React.FC<InlineTextEditorProps> = ({
     const val = e.target.value;
     setText(val);
     onLiveChange?.(val);
+    if (!needsHorizScroll || e.target.selectionStart === 0) {
+      e.target.scrollLeft = 0;
+    }
   };
+
+  useEffect(() => {
+    if (inputRef.current && !needsHorizScroll) {
+      inputRef.current.scrollLeft = 0;
+    }
+  }, [text, needsHorizScroll]);
 
   return (
     <div
@@ -369,11 +367,11 @@ export const InlineTextEditor: React.FC<InlineTextEditorProps> = ({
       className="canvas-inline-text-wrapper"
       style={{
         position: 'absolute',
-        left: `${leftPx}px`,
-        top: `${topPx}px`,
+        left: `${leftPx - leftShiftPx}px`,
+        top: `${topPx + topOffset}px`,
         width: `${contentWidth}px`,
         height: `${contentHeight}px`,
-        maxWidth: `${availableMaxWidth}px`,
+        maxWidth: `${availableMaxWidth + leftShiftPx}px`,
         zIndex: 65,
       }}
       onClick={(e) => {
@@ -475,11 +473,14 @@ export const InlineTextEditor: React.FC<InlineTextEditorProps> = ({
             fontFamily: resolvedFamily,
             fontWeight: isBold ? 700 : 400,
             fontStyle: font?.style === 'italic' ? 'italic' : 'normal',
+            letterSpacing: letterSpacingPx ? `${letterSpacingPx}px` : 'normal',
             textDecoration: isUnderlined ? 'underline' : 'none',
             color: color || '#000000',
             textUnderlineOffset: '2px',
             resize: 'none',
-            overflow: 'hidden',
+            overflowX: needsHorizScroll ? 'auto' : 'hidden',
+            overflowY: 'hidden',
+            scrollbarWidth: 'none',
             whiteSpace: 'pre',
             background: 'transparent',
             outline: 'none',

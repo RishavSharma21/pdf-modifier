@@ -10,19 +10,29 @@ import {
 import type { ImageObject } from '../types/pdf';
 import type { ImageAdjustmentState } from './PdfViewer';
 
+export interface ActiveImageBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  isModified?: boolean;
+}
+
 interface ImageEditorSubbarProps {
-  selectedImage: ImageObject;
-  adjustmentState: ImageAdjustmentState | null;
+  mode?: 'edit' | 'insert';
+  selectedImage?: ImageObject | null;
+  adjustmentState?: ImageAdjustmentState | ActiveImageBox | null;
   onOpenCrop: () => void;
   onReplaceClick: () => void;
-  onReset: () => void;
-  onDelete: () => void;
+  onReset?: () => void;
+  onDelete?: () => void;
   onSave: () => void;
   onCancel: () => void;
   isSubmitting?: boolean;
 }
 
 export const ImageEditorSubbar: React.FC<ImageEditorSubbarProps> = ({
+  mode = 'edit',
   selectedImage,
   adjustmentState,
   onOpenCrop,
@@ -33,11 +43,20 @@ export const ImageEditorSubbar: React.FC<ImageEditorSubbarProps> = ({
   onCancel,
   isSubmitting = false,
 }) => {
-  const curW = adjustmentState ? Math.round(adjustmentState.width) : Math.round(selectedImage.boundingBox.width);
-  const curH = adjustmentState ? Math.round(adjustmentState.height) : Math.round(selectedImage.boundingBox.height);
-  const curX = adjustmentState ? Math.round(adjustmentState.x) : Math.round(selectedImage.boundingBox.x);
-  const curY = adjustmentState ? Math.round(adjustmentState.y) : Math.round(selectedImage.boundingBox.y);
+  const curW = adjustmentState
+    ? Math.round(adjustmentState.width)
+    : Math.round(selectedImage?.boundingBox.width ?? 0);
+  const curH = adjustmentState
+    ? Math.round(adjustmentState.height)
+    : Math.round(selectedImage?.boundingBox.height ?? 0);
+  const curX = adjustmentState
+    ? Math.round(adjustmentState.x)
+    : Math.round(selectedImage?.boundingBox.x ?? 0);
+  const curY = adjustmentState
+    ? Math.round(adjustmentState.y)
+    : Math.round(selectedImage?.boundingBox.y ?? 0);
   const isModified = adjustmentState?.isModified ?? false;
+  const isInsertMode = mode === 'insert';
 
   return (
     <div
@@ -51,7 +70,9 @@ export const ImageEditorSubbar: React.FC<ImageEditorSubbarProps> = ({
           <ImageIcon size={15} />
         </div>
         <div className="image-subbar-meta">
-          <span className="image-subbar-title">Adjust Logo</span>
+          <span className="image-subbar-title">
+            {isInsertMode ? 'Add Image' : 'Adjust Image'}
+          </span>
           <span className="image-subbar-dim">
             {curW} × {curH} pt <span className="dim-pos">(X: {curX}, Y: {curY})</span>
           </span>
@@ -61,47 +82,54 @@ export const ImageEditorSubbar: React.FC<ImageEditorSubbarProps> = ({
       {/* Middle: Actions (Replace, Crop, Reset, Delete) */}
       <div className="editor-subbar-center">
         <button
+          type="button"
           className="btn btn-sm btn-subbar-action"
           onClick={onReplaceClick}
-          aria-label="Replace Logo"
+          aria-label="Replace Image"
         >
           <Upload size={13} />
-          <span>Replace Logo</span>
+          <span>{isInsertMode ? 'Change' : 'Replace'}</span>
         </button>
 
         <button
+          type="button"
           className="btn btn-sm btn-subbar-action"
           onClick={onOpenCrop}
-          aria-label="Crop Logo"
+          aria-label="Crop Image"
         >
           <CropIcon size={13} />
           <span>Crop</span>
         </button>
 
-        {isModified && (
+        {!isInsertMode && isModified && onReset && (
           <button
+            type="button"
             className="btn btn-sm btn-subbar-action"
             onClick={onReset}
-            aria-label="Reset Logo"
+            aria-label="Reset Image"
           >
             <RotateCcw size={13} />
             <span>Reset</span>
           </button>
         )}
 
-        <button
-          className="btn btn-sm btn-subbar-action btn-danger"
-          onClick={onDelete}
-          aria-label="Delete Logo"
-        >
-          <Trash2 size={13} />
-          <span>Delete</span>
-        </button>
+        {!isInsertMode && onDelete && (
+          <button
+            type="button"
+            className="btn btn-sm btn-subbar-action btn-danger"
+            onClick={onDelete}
+            aria-label="Delete Image"
+          >
+            <Trash2 size={13} />
+            <span>Delete</span>
+          </button>
+        )}
       </div>
 
-      {/* Right: Cancel & Save Changes */}
+      {/* Right: Cancel & Save / Place Changes */}
       <div className="editor-subbar-right">
         <button
+          type="button"
           className="btn btn-sm btn-ghost"
           onClick={onCancel}
           disabled={isSubmitting}
@@ -110,6 +138,7 @@ export const ImageEditorSubbar: React.FC<ImageEditorSubbarProps> = ({
         </button>
 
         <button
+          type="button"
           className="btn btn-sm btn-success-save"
           onClick={onSave}
           disabled={isSubmitting}
@@ -117,10 +146,10 @@ export const ImageEditorSubbar: React.FC<ImageEditorSubbarProps> = ({
           {isSubmitting ? (
             <>
               <Loader2 size={14} className="spin-fast" />
-              <span>Saving...</span>
+              <span>{isInsertMode ? 'Placing...' : 'Saving...'}</span>
             </>
           ) : (
-            <span>Save</span>
+            <span>{isInsertMode ? 'Place Image' : 'Save'}</span>
           )}
         </button>
       </div>

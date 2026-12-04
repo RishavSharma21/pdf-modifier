@@ -14,18 +14,30 @@ export const Dropzone: React.FC<DropzoneProps> = ({ onFileSelected, isLoading })
   const dragCounterRef = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  const MAX_FILE_BYTES = 50 * 1024 * 1024;
+
   const triggerIngestion = (file: File) => {
+    if (isLoading || isIngesting) return;
+    if (file.size === 0) {
+      showToast('The selected PDF file is empty.', 'error');
+      return;
+    }
+    if (file.size > MAX_FILE_BYTES) {
+      showToast('PDF must be 50 MB or smaller.', 'error');
+      return;
+    }
     setIsIngesting(true);
     setTimeout(() => {
       onFileSelected(file);
       setIsIngesting(false);
-    }, 200);
+    }, 180);
   };
 
   const handleLoadSample = async (e?: React.SyntheticEvent) => {
     if (e) {
       e.stopPropagation();
     }
+    if (isLoading || isIngesting) return;
     setIsIngesting(true);
     try {
       const res = await fetch('/sample.pdf');
@@ -33,10 +45,10 @@ export const Dropzone: React.FC<DropzoneProps> = ({ onFileSelected, isLoading })
       const blob = await res.blob();
       let sampleFile: File;
       try {
-        sampleFile = new File([blob], 'demo_agreement.pdf', { type: 'application/pdf' });
+        sampleFile = new File([blob], 'Meridian_Cloud_Proposal.pdf', { type: 'application/pdf' });
       } catch {
         sampleFile = Object.assign(blob, {
-          name: 'demo_agreement.pdf',
+          name: 'Meridian_Cloud_Proposal.pdf',
           lastModified: Date.now(),
           webkitRelativePath: '',
         }) as File;
@@ -165,6 +177,8 @@ export const Dropzone: React.FC<DropzoneProps> = ({ onFileSelected, isLoading })
                 type="button"
                 className={`landing-cta-btn ${isDragActive ? 'drag-active' : ''} ${isIngesting ? 'is-ingesting' : ''}`}
                 onClick={() => inputRef.current?.click()}
+                disabled={isIngesting}
+                aria-busy={isLoading || isIngesting}
                 id="btn-select-pdf"
               >
                 <span className="btn-text-viewport">

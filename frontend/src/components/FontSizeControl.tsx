@@ -65,6 +65,7 @@ export const FontSizeControl: React.FC<FontSizeControlProps> = ({
       <button
         type="button"
         className="size-step-btn"
+        onMouseDown={(e) => e.preventDefault()}
         onClick={() => onFontSizeChange(Math.max(min, Math.round((fontSize - step) * 10) / 10))}
         disabled={fontSize <= min}
         aria-label="Decrease font size"
@@ -99,6 +100,7 @@ export const FontSizeControl: React.FC<FontSizeControlProps> = ({
       <button
         type="button"
         className="size-step-btn"
+        onMouseDown={(e) => e.preventDefault()}
         onClick={() => onFontSizeChange(Math.min(max, Math.round((fontSize + step) * 10) / 10))}
         disabled={fontSize >= max}
         aria-label="Increase font size"

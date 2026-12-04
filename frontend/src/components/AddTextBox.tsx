@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
-import { GripHorizontal, Check, Trash2, Move } from 'lucide-react';
+import { GripHorizontal, Check, X } from 'lucide-react';
+import { computeAlignedTextMetrics, resolveCssFontFamily, wrapTextToWidth } from '../utils/textMetrics';
 
 export interface AddTextBoxProps {
   initialText: string;
@@ -15,41 +16,11 @@ export interface AddTextBoxProps {
   color: string;
   pageWidth: number; // in PDF points
   pageHeight: number; // in PDF points
+  snapTargets?: { xs: number[]; ys: number[] };
   onLiveChange?: (text: string) => void;
   onCommit: (text: string) => void;
   onCancel: () => void;
   onRelocate: (newX: number, newY: number) => void;
-}
-
-/**
- * Resolve any PDF font name into standard web/system font families.
- */
-function resolveCssFontFamily(fontName?: string): string {
-  if (!fontName) return 'Helvetica, Arial, sans-serif';
-  const clean = fontName.replace(/['"]/g, '').trim();
-  const lower = clean.toLowerCase();
-  if (lower.includes('times')) {
-    return `"${clean}", "Times New Roman", Times, Georgia, serif`;
-  }
-  if (lower.includes('courier')) {
-    return `"${clean}", "Courier New", Courier, monospace`;
-  }
-  if (lower.includes('calibri')) {
-    return `"${clean}", Calibri, Candara, Arial, sans-serif`;
-  }
-  if (lower.includes('segoe')) {
-    return `"${clean}", "Segoe UI", Arial, sans-serif`;
-  }
-  if (lower.includes('georgia')) {
-    return `"${clean}", Georgia, Cambria, serif`;
-  }
-  if (lower.includes('verdana')) {
-    return `"${clean}", Verdana, Geneva, sans-serif`;
-  }
-  if (lower.includes('arial') || lower.includes('helvetica')) {
-    return `"${clean}", Arial, Helvetica, sans-serif`;
-  }
-  return `"${clean}", Helvetica, Arial, sans-serif`;
 }
 
 export const AddTextBox: React.FC<AddTextBoxProps> = ({
@@ -65,6 +36,7 @@ export const AddTextBox: React.FC<AddTextBoxProps> = ({
   color,
   pageWidth,
   pageHeight,
+  snapTargets,
   onLiveChange,
   onCommit,
   onCancel,
@@ -73,9 +45,11 @@ export const AddTextBox: React.FC<AddTextBoxProps> = ({
   const [text, setText] = useState<string>(initialText);
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [customWidth, setCustomWidth] = useState<number | null>(null);
-  const [coords, setCoords] = useState<{ x: number; y: number }>({
+  const [dragPos, setDragPos] = useState<{ x: number; y: number; snapX: boolean; snapY: boolean }>({
     x: Math.round(x),
     y: Math.round(y),
+    snapX: false,
+    snapY: false,
   });
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -83,16 +57,65 @@ export const AddTextBox: React.FC<AddTextBoxProps> = ({
   const posRef = useRef<{ x: number; y: number }>({ x, y });
   const isCommittedRef = useRef<boolean>(false);
   const isPointerDownInsideRef = useRef<boolean>(false);
+  const isDraggingRef = useRef<boolean>(false);
+
+  const resolvedFamily = useMemo(() => resolveCssFontFamily(fontFamily), [fontFamily]);
+  const fontSizePx = Math.max(Math.round(fontSize * scale * 10) / 10, 4);
+  const lineHeightPx = Math.max(Math.round(fontSizePx * 1.25 * 10) / 10, 12);
+
+  const rawLines = useMemo(() => (text || 'Type text here…').split('\n'), [text]);
+  const longestRawLine = useMemo(
+    () => rawLines.reduce((longest, curr) => (curr.length > longest.length ? curr : longest), ''),
+    [rawLines]
+  );
+
+  const baselineOffsetPx = fontSizePx * 0.85;
+  const alignedMetrics = useMemo(
+    () =>
+      computeAlignedTextMetrics({
+        text: longestRawLine || 'Type text here…',
+        fontSizePx,
+        fontFamily,
+        isBold: fontWeight === 'bold',
+        baselineOffsetPx,
+      }),
+    [longestRawLine, fontSizePx, fontFamily, fontWeight, baselineOffsetPx]
+  );
+
+  const extraHalfLeading = Math.max((lineHeightPx - fontSizePx) / 2, 0);
+  const textInsetX = 0;
+  const rawDeltaY = Math.round((alignedMetrics.deltaY - extraHalfLeading) * 10) / 10;
+  const textInsetY = rawDeltaY > 0 ? rawDeltaY : 0;
+  const topOffset = rawDeltaY < 0 ? rawDeltaY : 0;
+  const maxAllowedWidthPx = Math.max((pageWidth - x) * scale - 4, 60);
+  const boxWidthPx = customWidth
+    ? Math.min(Math.max(customWidth, 60), maxAllowedWidthPx)
+    : Math.min(Math.max(Math.ceil(alignedMetrics.textWidth + 10), 110), maxAllowedWidthPx);
+
+  const visualWrappedLines = useMemo(
+    () =>
+      wrapTextToWidth({
+        text: text || 'Type text here…',
+        maxWidthPx: Math.max(boxWidthPx - textInsetX * 2, 20),
+        fontSizePx,
+        fontFamily,
+        isBold: fontWeight === 'bold',
+      }),
+    [text, boxWidthPx, textInsetX, fontSizePx, fontFamily, fontWeight]
+  );
+
+  const lineCount = Math.max(visualWrappedLines.length, 1);
+  const boxHeightPx = Math.max(lineCount * lineHeightPx + textInsetY, 20);
+  const isNearTop = y * scale < 28;
 
   // Sync incoming coordinates
   useEffect(() => {
     posRef.current = { x, y };
-    setCoords({ x: Math.round(x), y: Math.round(y) });
     if (wrapperRef.current) {
       wrapperRef.current.style.left = `${x * scale}px`;
-      wrapperRef.current.style.top = `${y * scale}px`;
+      wrapperRef.current.style.top = `${y * scale + topOffset}px`;
     }
-  }, [x, y, scale]);
+  }, [x, y, scale, topOffset]);
 
   // Sync text updates (including AI suggestion replacements)
   useEffect(() => {
@@ -114,7 +137,7 @@ export const AddTextBox: React.FC<AddTextBoxProps> = ({
     onLiveChange?.(text);
   }, [text, onLiveChange]);
 
-  // Focus textarea on mount without causing viewport scroll jumps
+  // Auto-focus textarea on mount without viewport scroll jump
   useEffect(() => {
     const el = textareaRef.current;
     if (el) {
@@ -127,61 +150,37 @@ export const AddTextBox: React.FC<AddTextBoxProps> = ({
     }
   }, []);
 
-  const resolvedFamily = useMemo(() => resolveCssFontFamily(fontFamily), [fontFamily]);
-  const fontSizePx = Math.max(Math.round(fontSize * scale * 10) / 10, 10);
-  const lineHeightPx = Math.max(Math.round(fontSizePx * 1.25), 18);
-
-  const lines = useMemo(() => {
-    const raw = text || 'Type text here…';
-    return raw.split('\n');
-  }, [text]);
-  const lineCount = Math.max(lines.length, 1);
-  const longestLine = useMemo(() => {
-    return lines.reduce((longest, curr) => (curr.length > longest.length ? curr : longest), '');
-  }, [lines]);
-
-  // Measure text width using 2D canvas
-  const textWidth = useMemo(() => {
-    try {
-      const canvas = document.createElement('canvas');
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.font = `${fontWeight === 'bold' ? 'bold' : 'normal'} ${fontSizePx}px ${resolvedFamily}`;
-        return ctx.measureText(longestLine || 'Type text here…').width;
-      }
-    } catch {}
-    return (longestLine.length || 15) * fontSizePx * 0.6;
-  }, [longestLine, fontSizePx, fontWeight, resolvedFamily]);
-
-  const textInsetX = 1;
-  // Match exact backend insertion baseline (0.85 * fontSize):
-  const baselineOffsetPx = fontSizePx * 0.85;
-  const textInsetY = Math.max(0, Math.round((baselineOffsetPx - (fontSizePx * 0.78)) * 10) / 10);
-  const maxAllowedWidthPx = Math.max((pageWidth - x) * scale - 4, 60);
-  const boxWidthPx = customWidth
-    ? Math.min(Math.max(customWidth, 60), maxAllowedWidthPx)
-    : Math.min(Math.max(Math.ceil(textWidth + 12), 90), maxAllowedWidthPx);
-  const boxHeightPx = Math.max(lineCount * lineHeightPx, 18);
-  const isNearTop = (y * scale) < 44;
-
-  // Commit text helper
   const handleCommit = useCallback(() => {
     if (isCommittedRef.current) return;
     isCommittedRef.current = true;
     const trimmed = text.trim();
-    if (trimmed) {
-      onCommit(text);
-    } else {
+    if (!trimmed) {
       onCancel();
+      return;
     }
-  }, [text, onCommit, onCancel]);
+    const wrappedForPdf = wrapTextToWidth({
+      text: trimmed,
+      maxWidthPx: Math.max(boxWidthPx - textInsetX * 2, 20),
+      fontSizePx,
+      fontFamily,
+      isBold: fontWeight === 'bold',
+    }).join('\n');
+    onCommit(wrappedForPdf);
+  }, [text, boxWidthPx, textInsetX, fontSizePx, fontFamily, fontWeight, onCommit, onCancel]);
 
-  // Safe outside click listener
+  const handleCommitRef = useRef(handleCommit);
+  const onCancelRef = useRef(onCancel);
+  useEffect(() => {
+    handleCommitRef.current = handleCommit;
+    onCancelRef.current = onCancel;
+  }, [handleCommit, onCancel]);
+
+  // Stable outside-click listener attached once
   useEffect(() => {
     const handlePointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
       if (!target) return;
-      if (wrapperRef.current && wrapperRef.current.contains(target)) {
+      if (isDraggingRef.current || (wrapperRef.current && wrapperRef.current.contains(target))) {
         isPointerDownInsideRef.current = true;
         return;
       }
@@ -189,7 +188,7 @@ export const AddTextBox: React.FC<AddTextBoxProps> = ({
     };
 
     const handlePointerUp = (e: PointerEvent) => {
-      if (isDragging) return;
+      if (isDraggingRef.current) return;
       if (isPointerDownInsideRef.current) {
         isPointerDownInsideRef.current = false;
         return;
@@ -197,7 +196,6 @@ export const AddTextBox: React.FC<AddTextBoxProps> = ({
       const target = e.target as HTMLElement | null;
       if (!target) return;
 
-      // Inside subbar, formatting dropdowns, color picker, etc.
       if (
         target.closest('#text-formatting-subbar') ||
         target.closest('.pdf-editor-subbar') ||
@@ -205,18 +203,17 @@ export const AddTextBox: React.FC<AddTextBoxProps> = ({
         target.closest('.pro-font-popover') ||
         target.closest('.font-family-dropdown') ||
         target.closest('.font-size-control') ||
-        target.closest('.pro-add-text-header') ||
-        target.closest('.pro-add-text-handle')
+        target.closest('.insert-size-stepper') ||
+        target.closest('.pro-add-text-header')
       ) {
         return;
       }
 
-      // If user clicked another part of the PDF page, let onNewTextBoxRequest relocate it
       if (target.closest('.pdf-page-wrapper')) {
         return;
       }
 
-      handleCommit();
+      handleCommitRef.current();
     };
 
     window.addEventListener('pointerdown', handlePointerDown);
@@ -225,12 +222,13 @@ export const AddTextBox: React.FC<AddTextBoxProps> = ({
       window.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('pointerup', handlePointerUp);
     };
-  }, [isDragging, handleCommit]);
+  }, []);
 
-  // 60 FPS Lag-Free Dragging using direct DOM translation
+  // 60fps drag with magnetic snapping to existing PDF lines/columns
   const handleDragStart = (e: React.PointerEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    isDraggingRef.current = true;
     setIsDragging(true);
     isPointerDownInsideRef.current = true;
 
@@ -238,22 +236,45 @@ export const AddTextBox: React.FC<AddTextBoxProps> = ({
     const startClientY = e.clientY;
     const startX = posRef.current.x;
     const startY = posRef.current.y;
+    const SNAP_THRESHOLD = 3.5;
 
     const onPointerMove = (ev: PointerEvent) => {
       const deltaX = (ev.clientX - startClientX) / scale;
       const deltaY = (ev.clientY - startClientY) / scale;
-      const nextX = Math.round(Math.max(10, Math.min(startX + deltaX, pageWidth - 40)));
-      const nextY = Math.round(Math.max(10, Math.min(startY + deltaY, pageHeight - 20)));
+      let nextX = Math.max(8, Math.min(startX + deltaX, pageWidth - 40));
+      let nextY = Math.max(8, Math.min(startY + deltaY, pageHeight - 20));
+      let snapX = false;
+      let snapY = false;
 
+      if (snapTargets && !ev.altKey) {
+        for (const tx of snapTargets.xs) {
+          if (Math.abs(nextX - tx) <= SNAP_THRESHOLD) {
+            nextX = tx;
+            snapX = true;
+            break;
+          }
+        }
+        for (const ty of snapTargets.ys) {
+          if (Math.abs(nextY - ty) <= SNAP_THRESHOLD) {
+            nextY = ty;
+            snapY = true;
+            break;
+          }
+        }
+      }
+
+      nextX = Math.round(nextX * 10) / 10;
+      nextY = Math.round(nextY * 10) / 10;
       posRef.current = { x: nextX, y: nextY };
       if (wrapperRef.current) {
         wrapperRef.current.style.left = `${nextX * scale}px`;
-        wrapperRef.current.style.top = `${nextY * scale}px`;
+        wrapperRef.current.style.top = `${nextY * scale + topOffset}px`;
       }
-      setCoords({ x: nextX, y: nextY });
+      setDragPos({ x: nextX, y: nextY, snapX, snapY });
     };
 
     const onPointerUp = () => {
+      isDraggingRef.current = false;
       setIsDragging(false);
       setTimeout(() => {
         isPointerDownInsideRef.current = false;
@@ -267,9 +288,7 @@ export const AddTextBox: React.FC<AddTextBoxProps> = ({
     window.addEventListener('pointerup', onPointerUp);
   };
 
-  // Keyboard navigation & precision nudging
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // Precision nudging with Arrow keys (Ctrl / Alt)
     if (
       (e.ctrlKey || e.altKey) &&
       (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')
@@ -279,17 +298,17 @@ export const AddTextBox: React.FC<AddTextBoxProps> = ({
       let nextX = posRef.current.x;
       let nextY = posRef.current.y;
 
-      if (e.key === 'ArrowUp') nextY = Math.max(10, nextY - step);
+      if (e.key === 'ArrowUp') nextY = Math.max(8, nextY - step);
       if (e.key === 'ArrowDown') nextY = Math.min(pageHeight - 20, nextY + step);
-      if (e.key === 'ArrowLeft') nextX = Math.max(10, nextX - step);
+      if (e.key === 'ArrowLeft') nextX = Math.max(8, nextX - step);
       if (e.key === 'ArrowRight') nextX = Math.min(pageWidth - 40, nextX + step);
 
       posRef.current = { x: nextX, y: nextY };
       if (wrapperRef.current) {
         wrapperRef.current.style.left = `${nextX * scale}px`;
-        wrapperRef.current.style.top = `${nextY * scale}px`;
+        wrapperRef.current.style.top = `${nextY * scale + topOffset}px`;
       }
-      setCoords({ x: nextX, y: nextY });
+      setDragPos({ x: Math.round(nextX), y: Math.round(nextY), snapX: false, snapY: false });
       onRelocate(nextX, nextY);
       return;
     }
@@ -306,7 +325,6 @@ export const AddTextBox: React.FC<AddTextBoxProps> = ({
     }
   };
 
-  // Width resize handle
   const handleResizeStart = (e: React.PointerEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -331,48 +349,41 @@ export const AddTextBox: React.FC<AddTextBoxProps> = ({
 
   return (
     <>
-      {/* Dynamic Alignment Crosshairs during Dragging (Canva / Figma style) */}
+      {/* Smart Alignment Guidelines during Dragging */}
       {isDragging && (
         <div className="pro-add-text-guidelines" style={{ pointerEvents: 'none' }}>
-          {/* Horizontal alignment guideline across entire page */}
           <div
-            className="pro-add-text-guide-h"
             style={{
               position: 'absolute',
-              top: `${posRef.current.y * scale}px`,
+              top: `${dragPos.y * scale}px`,
               left: 0,
               right: 0,
               height: '1px',
-              borderTop: '1px dashed #3b82f6',
+              borderTop: dragPos.snapY ? '1.5px solid #2563eb' : '1px dashed rgba(59, 130, 246, 0.55)',
               zIndex: 70,
-              opacity: 0.85,
             }}
           />
-          {/* Vertical alignment guideline across entire page */}
           <div
-            className="pro-add-text-guide-v"
             style={{
               position: 'absolute',
-              left: `${posRef.current.x * scale}px`,
+              left: `${dragPos.x * scale}px`,
               top: 0,
               bottom: 0,
               width: '1px',
-              borderLeft: '1px dashed #3b82f6',
+              borderLeft: dragPos.snapX ? '1.5px solid #2563eb' : '1px dashed rgba(59, 130, 246, 0.55)',
               zIndex: 70,
-              opacity: 0.85,
             }}
           />
         </div>
       )}
 
-      {/* Main Movable Text Box Container */}
       <div
         ref={wrapperRef}
         className={`pro-add-text-box-container ${isDragging ? 'is-dragging' : ''}`}
         style={{
           position: 'absolute',
           left: `${x * scale}px`,
-          top: `${y * scale}px`,
+          top: `${y * scale + topOffset}px`,
           width: `${boxWidthPx}px`,
           height: `${boxHeightPx}px`,
           zIndex: 80,
@@ -390,28 +401,22 @@ export const AddTextBox: React.FC<AddTextBoxProps> = ({
           }
         }}
       >
-        {/* Floating Apple/Figma Island Control Header */}
+        {/* Minimal Drag Grip Chip (stays unobtrusive; Add/Cancel live in the top subbar) */}
         <div
           className="pro-add-text-header"
           style={{
-            top: isNearTop ? 'auto' : '-34px',
-            bottom: isNearTop ? '-34px' : 'auto',
+            top: isNearTop ? 'auto' : '-24px',
+            bottom: isNearTop ? '-24px' : 'auto',
           }}
           onPointerDown={handleDragStart}
-          title="Drag anywhere to move text (Ctrl+Arrows to nudge)"
+          title="Drag to reposition (Alt to bypass snap)"
         >
-          <div className="pro-add-text-drag-grip">
-            <GripHorizontal size={13} className="drag-grip-icon" />
-            <span className="drag-grip-label">Move</span>
-          </div>
-
-          <div className="pro-add-text-coord-chip">
-            {coords.x}, {coords.y}
-          </div>
-
-          <span className="pro-add-text-nudge-hint">Ctrl+Arrows</span>
-
-          <div className="pro-add-text-header-actions">
+          <GripHorizontal size={12} className="drag-grip-icon" />
+          {isDragging ? (
+            <span className="pro-add-text-coord-chip">
+              {Math.round(dragPos.x)}, {Math.round(dragPos.y)}
+            </span>
+          ) : (
             <button
               type="button"
               className="pro-add-text-btn btn-place"
@@ -422,39 +427,28 @@ export const AddTextBox: React.FC<AddTextBoxProps> = ({
                 handleCommit();
               }}
             >
-              <Check size={12} strokeWidth={2.5} />
-              <span>Place</span>
+              <Check size={11} strokeWidth={2.5} />
             </button>
-            <button
-              type="button"
-              className="pro-add-text-btn btn-cancel"
-              title="Cancel (Esc)"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                isCommittedRef.current = true;
-                onCancel();
-              }}
-            >
-              <Trash2 size={12} />
-            </button>
-          </div>
+          )}
+          <button
+            type="button"
+            className="pro-add-text-btn btn-cancel"
+            title="Cancel (Esc)"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              isCommittedRef.current = true;
+              onCancel();
+            }}
+          >
+            <X size={11} />
+          </button>
         </div>
 
-        {/* Side Grab Move Handle */}
-        <div
-          className="pro-add-text-side-handle"
-          onPointerDown={handleDragStart}
-          title="Click & drag to reposition"
-        >
-          <Move size={12} />
-        </div>
-
-        {/* Crisp Movable Box Frame - 100% Transparent */}
+        {/* Clean Figma-Style Frame — Drag from any border edge */}
         <div
           className="pro-add-text-frame"
           onPointerDown={(e) => {
-            // If clicking near border edges, initiate drag
             if (e.target !== textareaRef.current) {
               handleDragStart(e);
             }
@@ -465,6 +459,7 @@ export const AddTextBox: React.FC<AddTextBoxProps> = ({
             position: 'relative',
             boxSizing: 'border-box',
             background: 'transparent',
+            cursor: 'move',
           }}
         >
           <textarea
@@ -506,13 +501,11 @@ export const AddTextBox: React.FC<AddTextBoxProps> = ({
             autoCapitalize="sentences"
           />
 
-          {/* 4 Corner Anchors for Precision Framing */}
           <span className="pro-box-corner corner-nw" />
           <span className="pro-box-corner corner-ne" />
           <span className="pro-box-corner corner-se" />
           <span className="pro-box-corner corner-sw" />
 
-          {/* Right-Edge Resizer Handle */}
           <div
             className="pro-add-text-width-resizer"
             onPointerDown={handleResizeStart}

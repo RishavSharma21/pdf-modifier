@@ -1667,19 +1667,31 @@ body {
   border-radius: 12px;
   border: none;
   cursor: pointer;
-  box-shadow: none;
-  transition: background-color 0.18s ease;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  transition: background-color 0.18s ease, transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s ease;
   overflow: hidden;
 }
 
-.landing-cta-btn:hover {
+.landing-cta-btn:hover:not(:disabled) {
   background: #1d4ed8;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px -4px rgba(37, 99, 235, 0.36);
+}
+
+.landing-cta-btn:active:not(:disabled) {
+  background: #1e40af;
+  transform: translateY(0);
   box-shadow: none;
 }
 
-.landing-cta-btn:active {
-  background: #1e40af;
-  box-shadow: none;
+.landing-cta-btn.drag-active {
+  background: #1d4ed8;
+  transform: scale(1.03);
+  box-shadow: 0 8px 24px -4px rgba(37, 99, 235, 0.42);
+}
+
+[data-theme="dark"] .landing-container {
+  background: radial-gradient(circle at 50% 34%, rgba(47, 111, 235, 0.075), transparent 68%), var(--surface-0);
 }
 
 .landing-cta-icon {
@@ -4219,22 +4231,57 @@ body {
   position: relative;
   width: 100%;
   height: 340px;
+  padding: 16px;
+  box-sizing: border-box;
   background: #0b0f17;
   border-radius: 8px;
-  overflow: hidden;
+  overflow: auto;
   display: flex;
-  align-items: center;
-  justify-content: center;
   user-select: none;
   touch-action: none;
 }
 
+.crop-image-stage {
+  position: relative;
+  margin: auto;
+  flex-shrink: 0;
+  line-height: 0;
+  background-color: #161d2b;
+  background-image:
+    linear-gradient(45deg, rgba(255, 255, 255, 0.06) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.06) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.06) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.06) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  border-radius: 3px;
+}
+
 .crop-target-image {
-  max-width: 90%;
-  max-height: 90%;
-  object-fit: contain;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
   pointer-events: none;
-  transition: transform 0.15s ease-out;
+}
+
+.crop-status-message {
+  margin: auto;
+  font-size: 13px;
+  color: var(--text-3, #94a3b8);
+}
+
+.crop-output-dims {
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  color: var(--text-3, #94a3b8);
+  margin-right: auto;
+}
+
+.crop-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .crop-selection-box {
@@ -7040,16 +7087,17 @@ html.theme-transitioning .find-replace-card {
   display: block;
   background: #ffffff;
   box-sizing: border-box;
-  overflow: hidden;
+  overflow: visible;
   transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
 .canvas-inline-input-frame.is-inline-edit {
   border: none !important;
   padding: 0 !important;
-  box-shadow: 0 0 0 1.5px #2563eb, 0 2px 8px rgba(37, 99, 235, 0.22) !important;
-  border-radius: 2px !important;
-  background: #ffffff !important;
+  box-shadow: none !important;
+  border-bottom: 1.5px solid rgba(59, 130, 246, 0.55) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
 }
 
 .canvas-inline-input-frame.is-new-box {
@@ -7190,7 +7238,6 @@ html.theme-transitioning .find-replace-card {
   border: none !important;
   outline: none !important;
   background: transparent !important;
-  padding: 0 !important;
   margin: 0 !important;
   box-shadow: none !important;
   caret-color: var(--accent) !important;
@@ -7198,6 +7245,19 @@ html.theme-transitioning .find-replace-card {
   -webkit-user-select: text !important;
   user-select: text !important;
   cursor: text;
+}
+
+.canvas-inline-wysiwyg-input::-webkit-scrollbar {
+  display: none;
+}
+
+/* Eye-comfort paper dimming in Dark Mode (keeps #ffffff edit masks 100% seamless & never affects exported PDF) */
+[data-theme="dark"] .pdf-page-wrapper {
+  filter: brightness(0.84) contrast(0.98) sepia(0.04);
+}
+
+[data-theme="dark"] .thumb-preview canvas {
+  filter: brightness(0.86) contrast(0.98) sepia(0.04);
 }
 
 .canvas-inline-wysiwyg-input::placeholder {
@@ -7329,20 +7389,20 @@ html.theme-transitioning .find-replace-card {
 
 .pro-add-text-header {
   position: absolute;
-  top: -36px;
+  top: -32px;
   left: 0;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  height: 30px;
-  padding: 0 10px;
-  background: #0f172a;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  background: rgba(15, 23, 42, 0.92);
   color: #f8fafc;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 8px;
-  font-size: 11.5px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 7px;
+  font-size: 11px;
   font-weight: 500;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
   cursor: grab;
   z-index: 85;
   white-space: nowrap;
@@ -7459,11 +7519,11 @@ html.theme-transitioning .find-replace-card {
 }
 
 .pro-add-text-frame {
-  background: transparent !important;
-  border: 1.5px dashed #2563eb !important;
-  border-radius: 2px;
-  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.15) !important;
-  transition: border-color 0.15s ease;
+  background: rgba(59, 130, 246, 0.03) !important;
+  border: 1.5px solid #3b82f6 !important;
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.12) !important;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .pro-add-text-input {
@@ -8444,4 +8504,471 @@ html.theme-transitioning .find-replace-card {
 .ai-review-fit-pill.warn {
   background: rgba(245, 158, 11, 0.15);
   color: #f59e0b;
+}
+
+
+/* ==========================================================================
+   Cohesive Professional UI Polish (Subbars, Overlays, Modals, Inputs)
+   ========================================================================== */
+
+/* Unified Subbars (Default, Text Formatting, Image Editor) */
+.pdf-editor-subbar {
+  height: 44px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04);
+}
+
+.btn-subbar-add-text {
+  height: 29px;
+  padding: 0 11px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  gap: 6px;
+  transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.btn-subbar-add-text:hover {
+  transform: translateY(-0.5px);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+.subbar-idle-hint {
+  font-size: 12px;
+  color: var(--text-3);
+  letter-spacing: 0.01em;
+}
+
+.subbar-btn-toggle,
+.subbar-font-trigger,
+.subbar-color-group,
+.subbar-action-tool,
+.btn-subbar-action {
+  border-radius: 7px !important;
+  transition: all 0.14s cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+
+.subbar-action-save,
+.btn-success-save {
+  border-radius: 7px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.01em;
+  gap: 6px !important;
+  height: 29px;
+  padding: 0 13px;
+  line-height: 1;
+  transition: all 0.14s cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+
+.subbar-action-cancel {
+  border-radius: 7px !important;
+  gap: 5px !important;
+  height: 29px;
+  padding: 0 11px;
+  line-height: 1;
+  border-color: var(--border-med) !important;
+  transition: all 0.14s ease !important;
+}
+
+.subbar-action-save svg,
+.subbar-action-cancel svg {
+  flex-shrink: 0;
+  display: block;
+}
+
+/* Refined Image / Logo Selection & Figma-Style Corner Anchors */
+.image-object-overlay {
+  border-radius: 4px;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.image-object-overlay:hover {
+  border: 1.5px solid rgba(59, 130, 246, 0.65);
+  background: rgba(59, 130, 246, 0.04);
+}
+
+.image-object-overlay.selected-image {
+  border: 1.5px solid #2563eb;
+  background: rgba(37, 99, 235, 0.04);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+.image-badge {
+  border-radius: 5px;
+  padding: 2px 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.resize-handle-corner {
+  width: 9px;
+  height: 9px;
+  border-radius: 2.5px;
+  border: 1.5px solid #2563eb;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+.resize-handle-nw { top: -4.5px; left: -4.5px; }
+.resize-handle-ne { top: -4.5px; right: -4.5px; }
+.resize-handle-se { bottom: -4.5px; right: -4.5px; }
+.resize-handle-sw { bottom: -4.5px; left: -4.5px; }
+
+/* Crop Modal Polish */
+.crop-modal-backdrop {
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.crop-modal-container {
+  background: var(--surface-1);
+  border: 1px solid var(--border-med);
+  border-radius: 14px;
+  box-shadow: var(--shadow-xl);
+}
+
+.crop-modal-header,
+.crop-modal-footer {
+  border-color: var(--border);
+  padding: 12px 16px;
+}
+
+.crop-modal-title {
+  color: var(--text-1);
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.crop-toolbar {
+  padding: 10px 16px;
+  background: var(--surface-2);
+  border-top: 1px solid var(--border);
+}
+
+.crop-aspect-buttons .btn {
+  border-radius: 6px;
+}
+
+/* Sidebar Thumbnail Polish */
+.thumbnail-item {
+  border-radius: 8px;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.thumbnail-item:hover {
+  transform: translateY(-1px);
+}
+
+.thumbnail-item.active .thumb-preview {
+  box-shadow: 0 0 0 2px var(--accent), var(--shadow-md);
+}
+
+/* Find & Replace Input Focus Ring */
+.find-replace-panel input:focus {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 2.5px var(--accent-light) !important;
+  outline: none;
+}
+
+
+/* ==========================================================================
+   Modern Home Page / Dropzone Card & Feature Strip
+   ========================================================================== */
+.landing-hero-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 9999px;
+  background: var(--surface-1);
+  border: 1px solid var(--border-med);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+  box-shadow: var(--shadow-sm);
+}
+
+.hero-badge-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
+}
+
+.landing-drop-card {
+  width: 100%;
+  max-width: 540px;
+  background: var(--surface-1);
+  border: 1px solid var(--border-med);
+  border-radius: 16px;
+  padding: 12px;
+  box-shadow: var(--shadow-lg);
+  cursor: pointer;
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+              border-color 0.18s ease,
+              box-shadow 0.18s ease;
+}
+
+.landing-drop-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(37, 99, 235, 0.45);
+  box-shadow: 0 16px 36px -8px rgba(37, 99, 235, 0.14), var(--shadow-lg);
+}
+
+.landing-drop-card.is-drag-over {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-light), var(--shadow-lg);
+  transform: scale(1.01);
+}
+
+.landing-drop-card.is-loading-card {
+  cursor: default;
+  padding: 28px 20px;
+}
+
+.drop-card-inner {
+  border: 1.5px dashed var(--border-med);
+  border-radius: 11px;
+  padding: 28px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  background: var(--surface-0);
+  transition: border-color 0.18s ease, background-color 0.18s ease;
+}
+
+.landing-drop-card:hover .drop-card-inner,
+.landing-drop-card.is-drag-over .drop-card-inner {
+  border-color: rgba(37, 99, 235, 0.5);
+  background: var(--accent-light);
+}
+
+.drop-card-icon-wrap {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-light);
+  color: var(--accent);
+  border: 1px solid rgba(37, 99, 235, 0.18);
+}
+
+.drop-card-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  text-align: center;
+}
+
+.drop-card-heading {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-1);
+  letter-spacing: -0.015em;
+}
+
+.drop-card-sub {
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.drop-card-sub kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-med);
+  color: var(--text-1);
+}
+
+.drop-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.drop-card-actions .landing-cta-btn {
+  height: 42px;
+  min-width: 170px;
+  padding: 0 20px;
+  font-size: 14px;
+  border-radius: 9px;
+  gap: 8px;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.25);
+}
+
+.landing-sample-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 42px;
+  padding: 0 16px;
+  border-radius: 9px;
+  background: var(--surface-1);
+  border: 1px solid var(--border-med);
+  color: var(--text-1);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.landing-sample-btn:hover {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+}
+
+.landing-feature-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  width: 100%;
+  max-width: 680px;
+  margin-top: 6px;
+}
+
+.landing-feature-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  text-align: left;
+  box-shadow: var(--shadow-sm);
+}
+
+.feature-item-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-light);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.feature-item-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-1);
+  line-height: 1.3;
+}
+
+.feature-item-desc {
+  font-size: 11.5px;
+  color: var(--text-2);
+  line-height: 1.35;
+  margin-top: 2px;
+}
+
+@media (max-width: 768px) {
+  .landing-feature-strip {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .drop-card-inner {
+    padding: 20px 14px;
+  }
+  .drop-card-actions {
+    width: 100%;
+  }
+  .drop-card-actions .landing-cta-btn,
+  .landing-sample-btn {
+    width: 100%;
+  }
+}
+
+
+/* ==========================================================================
+   Main Editing Page Polish (Header, Aligned Sidebar, Scrollbar, Toolbar)
+   ========================================================================== */
+.header-doc-capsule {
+  height: 30px;
+  border-radius: 9999px;
+}
+
+.doc-capsule-name {
+  text-overflow: ellipsis;
+}
+
+.header-utility-group {
+  height: 30px;
+  border-radius: 8px;
+}
+
+.header-primary-actions .btn-header-secondary,
+.header-primary-actions .btn-header-primary {
+  height: 30px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* Align sidebar header height (44px) with .pdf-editor-subbar */
+.sidebar-header {
+  height: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  box-sizing: border-box;
+}
+
+/* Clean slim scrollbar for document canvas & sidebar */
+.canvas-viewport::-webkit-scrollbar,
+.thumbnails-list::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.canvas-viewport::-webkit-scrollbar-track,
+.thumbnails-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.canvas-viewport::-webkit-scrollbar-thumb,
+.thumbnails-list::-webkit-scrollbar-thumb {
+  background: var(--border-med);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.canvas-viewport::-webkit-scrollbar-thumb:hover,
+.thumbnails-list::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+/* Floating Toolbar Light Mode & Tabular Numbers */
+[data-theme="light"] .floating-toolbar {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: var(--border-med);
+  color: var(--text-1);
+}
+
+.page-indicator-btn,
+.zoom-indicator-btn {
+  font-variant-numeric: tabular-nums;
 }

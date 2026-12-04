@@ -230,6 +230,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           cMapUrl: '/cmaps/',
           cMapPacked: true,
           standardFontDataUrl: '/standard_fonts/',
+          wasmUrl: '/wasm/',
         });
         const doc = await loadingTask.promise;
         if (!isCancelled) {

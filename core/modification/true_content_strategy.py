@@ -116,53 +116,10 @@ class TrueContentModificationStrategy(TextModificationStrategy):
                 error="Original text cannot be empty"
             )
 
-        try:
-            pdf = pikepdf.Pdf.open(input_pdf_path)
-        except Exception as e:
-            return ModificationResult(
-                success=False,
-                operation=operation,
-                strategy=ModificationStrategy.UNSUPPORTED,
-                error=f"Failed to open PDF with pikepdf: {e}"
-            )
-
-        if target_page_num < 1 or target_page_num > len(pdf.pages):
-            pdf.close()
-            return ModificationResult(
-                success=False,
-                operation=operation,
-                strategy=ModificationStrategy.UNSUPPORTED,
-                error=f"Page number {target_page_num} out of bounds (1-{len(pdf.pages)})"
-            )
-
-        page_idx = target_page_num - 1
-        page = pdf.pages[page_idx]
-
-        # Inspect font and glyph coverage
-        inspector = FontInspector(input_pdf_path)
-        page_fonts = inspector.inspect_page_fonts(page_idx)
-
         target_font = operation.original_font
-        if not target_font and page_fonts:
-            # Pick first available or primary font
-            target_font = next(iter(page_fonts.values()))
-
-        # Check glyph availability
         strategy_used = ModificationStrategy.ORIGINAL_FONT_REUSED
         details = "Original font and glyph mapping reused successfully."
         fallback_font_name: Optional[str] = None
-
-        if target_font:
-            can_represent, missing = inspector.check_glyph_availability(target_font, new_text, page_idx)
-            if not can_represent:
-                # Need font substitution
-                fallback_info = FontFallbackMatcher.match_fallback_font(target_font)
-                strategy_used = ModificationStrategy.FONT_SUBSTITUTED
-                fallback_font_name = fallback_info.base_font or "Helvetica"
-                details = (
-                    f"Original font {target_font.family} missing glyphs {missing}. "
-                    f"Substituted with standard font {fallback_font_name}."
-                )
 
         # Calculate width difference
         width_delta = 0.0
@@ -171,73 +128,99 @@ class TrueContentModificationStrategy(TextModificationStrategy):
                 orig_text, new_text, target_font
             )
 
-        # Read page content stream(s)
-        contents = page.get("/Contents")
-        if contents is None:
-            pdf.close()
-            return ModificationResult(
-                success=False,
-                operation=operation,
-                strategy=ModificationStrategy.UNSUPPORTED,
-                error="Page has no /Contents stream"
-            )
-
-        # Check for subset CMap mappings across page fonts
-        subset_candidates: List[Dict[str, Any]] = []
-        for f_res, f_info in page_fonts.items():
-            if f_info.char_to_code and all(ch in f_info.char_to_code for ch in orig_text):
-                encoded_orig = "".join(f_info.char_to_code[ch] for ch in orig_text).lower()
-                can_encode_new = all(ch in f_info.char_to_code for ch in new_text)
-                encoded_new = "".join(f_info.char_to_code[ch] for ch in new_text).lower() if can_encode_new else None
-                subset_candidates.append({
-                    "font": f_info,
-                    "font_res": f_info.resource_name or f_res,
-                    "encoded_orig": encoded_orig,
-                    "can_encode_new": can_encode_new,
-                    "encoded_new": encoded_new,
-                })
-
-        # If any subset font matches orig_text and cannot encode new_text, enforce fallback font
-        if subset_candidates and not any(c["can_encode_new"] for c in subset_candidates):
-            if not fallback_font_name:
-                best_font = subset_candidates[0]["font"]
-                fallback_info = FontFallbackMatcher.match_fallback_font(best_font)
-                strategy_used = ModificationStrategy.FONT_SUBSTITUTED
-                fallback_font_name = fallback_info.base_font or "Helvetica"
-                details = f"Subset font missing glyphs for replacement. Substituted with {fallback_font_name}."
-
-        # If font fallback is required, inject fallback font resource into page dictionary
-        if fallback_font_name:
-            if "/Resources" not in page:
-                page["/Resources"] = pikepdf.Dictionary()
-            res_dict = page["/Resources"]
-            if "/Font" not in res_dict:
-                res_dict["/Font"] = pikepdf.Dictionary()
-            font_clean = fallback_font_name.replace("/", "")
-            res_dict["/Font"][pikepdf.Name("/F_FALLBACK")] = pikepdf.Dictionary(
-                Type=pikepdf.Name.Font,
-                Subtype=pikepdf.Name.Type1,
-                BaseFont=pikepdf.Name("/" + font_clean),
-                Encoding=pikepdf.Name.WinAnsiEncoding
-            )
-
-        # Normalize contents into a list of stream objects
-        content_streams = []
-        if isinstance(contents, pikepdf.Array):
-            content_streams = list(contents)
-        else:
-            content_streams = [contents]
-
         modified_stream = False
-
-        # If an exact spatial bounding box is provided, prioritize Native Stream Surgery
-        # to ensure the exact clicked occurrence is modified rather than blind global stream replacement.
-        # IMPORTANT: when spatial surgery is requested, we MUST skip the non-spatial pikepdf
-        # stream replacement, which would blindly replace ALL occurrences causing duplicate text.
         use_spatial_surgery = operation.original_bounding_box is not None
 
-        # Attempt replacement across content streams only if not spatially targeted
         if not use_spatial_surgery:
+            try:
+                pdf = pikepdf.Pdf.open(input_pdf_path)
+            except Exception as e:
+                return ModificationResult(
+                    success=False,
+                    operation=operation,
+                    strategy=ModificationStrategy.UNSUPPORTED,
+                    error=f"Failed to open PDF with pikepdf: {e}"
+                )
+
+            if target_page_num < 1 or target_page_num > len(pdf.pages):
+                pdf.close()
+                return ModificationResult(
+                    success=False,
+                    operation=operation,
+                    strategy=ModificationStrategy.UNSUPPORTED,
+                    error=f"Page number {target_page_num} out of bounds (1-{len(pdf.pages)})"
+                )
+
+            page_idx = target_page_num - 1
+            page = pdf.pages[page_idx]
+
+            # Inspect font and glyph coverage
+            inspector = FontInspector(input_pdf_path)
+            page_fonts = inspector.inspect_page_fonts(page_idx)
+
+            if not target_font and page_fonts:
+                target_font = next(iter(page_fonts.values()))
+
+            if target_font:
+                can_represent, missing = inspector.check_glyph_availability(target_font, new_text, page_idx)
+                if not can_represent:
+                    fallback_info = FontFallbackMatcher.match_fallback_font(target_font)
+                    strategy_used = ModificationStrategy.FONT_SUBSTITUTED
+                    fallback_font_name = fallback_info.base_font or "Helvetica"
+                    details = (
+                        f"Original font {target_font.family} missing glyphs {missing}. "
+                        f"Substituted with standard font {fallback_font_name}."
+                    )
+
+            contents = page.get("/Contents")
+            if contents is None:
+                pdf.close()
+                return ModificationResult(
+                    success=False,
+                    operation=operation,
+                    strategy=ModificationStrategy.UNSUPPORTED,
+                    error="Page has no /Contents stream"
+                )
+
+            # Check for subset CMap mappings across page fonts
+            subset_candidates: List[Dict[str, Any]] = []
+            for f_res, f_info in page_fonts.items():
+                if f_info.char_to_code and all(ch in f_info.char_to_code for ch in orig_text):
+                    encoded_orig = "".join(f_info.char_to_code[ch] for ch in orig_text).lower()
+                    can_encode_new = all(ch in f_info.char_to_code for ch in new_text)
+                    encoded_new = "".join(f_info.char_to_code[ch] for ch in new_text).lower() if can_encode_new else None
+                    subset_candidates.append({
+                        "font": f_info,
+                        "font_res": f_info.resource_name or f_res,
+                        "encoded_orig": encoded_orig,
+                        "can_encode_new": can_encode_new,
+                        "encoded_new": encoded_new,
+                    })
+
+            if subset_candidates and not any(c["can_encode_new"] for c in subset_candidates):
+                if not fallback_font_name:
+                    best_font = subset_candidates[0]["font"]
+                    fallback_info = FontFallbackMatcher.match_fallback_font(best_font)
+                    strategy_used = ModificationStrategy.FONT_SUBSTITUTED
+                    fallback_font_name = fallback_info.base_font or "Helvetica"
+                    details = f"Subset font missing glyphs for replacement. Substituted with {fallback_font_name}."
+
+            if fallback_font_name:
+                if "/Resources" not in page:
+                    page["/Resources"] = pikepdf.Dictionary()
+                res_dict = page["/Resources"]
+                if "/Font" not in res_dict:
+                    res_dict["/Font"] = pikepdf.Dictionary()
+                font_clean = fallback_font_name.replace("/", "")
+                res_dict["/Font"][pikepdf.Name("/F_FALLBACK")] = pikepdf.Dictionary(
+                    Type=pikepdf.Name.Font,
+                    Subtype=pikepdf.Name.Type1,
+                    BaseFont=pikepdf.Name("/" + font_clean),
+                    Encoding=pikepdf.Name.WinAnsiEncoding
+                )
+
+            content_streams = list(contents) if isinstance(contents, pikepdf.Array) else [contents]
+
             for stream_obj in content_streams:
                 raw_bytes = stream_obj.read_bytes()
                 updated_bytes, count, matched_strat = self._replace_text_in_stream(
@@ -255,11 +238,7 @@ class TrueContentModificationStrategy(TextModificationStrategy):
                         strategy_used = matched_strat
                     break
 
-        # Only attempt combined-stream fallback when NOT doing spatial surgery.
-        # Spatial surgery MUST go through the fitz path below to target the correct instance.
-        if not modified_stream and not use_spatial_surgery:
-            # Fallback: combine if multiple streams exist
-            if len(content_streams) > 1:
+            if not modified_stream and len(content_streams) > 1:
                 combined_bytes = bytearray()
                 for s in content_streams:
                     combined_bytes.extend(s.read_bytes())
@@ -279,13 +258,26 @@ class TrueContentModificationStrategy(TextModificationStrategy):
                     if matched_strat:
                         strategy_used = matched_strat
 
+            if not modified_stream:
+                pdf.close()
+        else:
+            page_idx = target_page_num - 1
+            pdf = None
+
         if not modified_stream:
-            # Fallback: Perform PDF Native Stream Surgery (ISO 32000-1 §14.9)
+            # Fallback / Spatial Surgery: Perform PDF Native Stream Surgery (ISO 32000-1 §14.9)
             # Slices out target vector glyph stream instructions and inserts the new text
             try:
                 import fitz
-                pdf.close()
                 doc = fitz.open(input_pdf_path)
+                if target_page_num < 1 or target_page_num > len(doc):
+                    doc.close()
+                    return ModificationResult(
+                        success=False,
+                        operation=operation,
+                        strategy=ModificationStrategy.UNSUPPORTED,
+                        error=f"Page number {target_page_num} out of bounds (1-{len(doc)})"
+                    )
                 page_fitz = doc[page_idx]
 
                 rects = []
@@ -351,6 +343,9 @@ class TrueContentModificationStrategy(TextModificationStrategy):
                     except Exception:
                         pass
 
+                    # Single page text extraction pass used for baseline, vertical clamping, and sibling column detection
+                    page_dict = page_fitz.get_text("dict")
+
                     # Determine baseline Y and left X upfront to accurately compute vertical boundaries
                     def_font_size = operation.font_size or (target_font.size if target_font else 11.0)
                     if operation.origin:
@@ -359,34 +354,31 @@ class TrueContentModificationStrategy(TextModificationStrategy):
                     else:
                         # Inspect matching span in target_rect for exact font baseline
                         exact_origin_y = None
-                        try:
-                            td = page_fitz.get_text("dict")
-                            for b in td.get("blocks", []):
-                                if b.get("type") == 0:
-                                    for l in b.get("lines", []):
-                                        for s in l.get("spans", []):
-                                            sb = fitz.Rect(s["bbox"])
-                                            if target_rect.intersects(sb):
-                                                exact_origin_y = s["origin"][1]
-                                                break
-                                        if exact_origin_y is not None:
+                        for b in page_dict.get("blocks", []):
+                            if b.get("type") == 0:
+                                for l in b.get("lines", []):
+                                    for s in l.get("spans", []):
+                                        sb = fitz.Rect(s["bbox"])
+                                        if target_rect.intersects(sb):
+                                            exact_origin_y = s["origin"][1]
                                             break
-                                if exact_origin_y is not None:
-                                    break
-                        except Exception:
-                            pass
+                                    if exact_origin_y is not None:
+                                        break
+                            if exact_origin_y is not None:
+                                break
                         if exact_origin_y is not None:
                             baseline_y = exact_origin_y
                         else:
                             baseline_y = target_rect.y0 + (def_font_size * 1.075)
                         insertion_x = target_rect.x0
 
-                    # Scan for adjacent lines in the same visual column to avoid vertical ascender/descender overlap
+                    # Scan for adjacent lines in the same visual column AND across the same row (right-hand columns)
                     line_threshold = max(def_font_size * 0.60, 5.0)
                     sibling_fill_line = None
 
                     all_page_lines = []
-                    for b in page_fitz.get_text("dict").get("blocks", []):
+                    all_row_siblings = []
+                    for b in page_dict.get("blocks", []):
                         if b.get("type") == 0:
                             for l in b.get("lines", []):
                                 spans = l.get("spans", [])
@@ -396,6 +388,8 @@ class TrueContentModificationStrategy(TextModificationStrategy):
                                     l_text = "".join(s.get("text", "") for s in spans).strip()
                                     if (l_bbox.x0 < target_rect.x1 + 5.0) and (l_bbox.x1 > target_rect.x0 - 5.0):
                                         all_page_lines.append((l_bbox, l_origin_y, spans[0].get("size", def_font_size), l_text))
+                                    if abs(l_origin_y - baseline_y) <= line_threshold and l_bbox.x0 > target_rect.x1 - 2.0:
+                                        all_row_siblings.append((l_bbox, l_origin_y, l_text))
 
                     b_above = None
                     sz_above = def_font_size
@@ -533,15 +527,15 @@ class TrueContentModificationStrategy(TextModificationStrategy):
 
                     PAGE_RIGHT_MARGIN = max(page_fitz.rect.width - 18.0, 100.0)
                     
-                    # Detect sibling text on the same line to avoid overlapping adjacent columns/tables
+                    # Detect sibling text on the same line (including adjacent table columns) to avoid overlap
                     sibling_right_x0 = None
-                    for l_bbox, l_origin_y, _, _ in all_page_lines:
-                        if abs(l_origin_y - baseline_y) <= line_threshold:
-                            if sibling_fill_line and l_bbox == sibling_fill_line[0]:
-                                continue
-                            if l_bbox.x0 > target_rect.x1 - 2.0:
-                                if sibling_right_x0 is None or l_bbox.x0 < sibling_right_x0:
-                                    sibling_right_x0 = l_bbox.x0
+                    for l_bbox, l_origin_y, l_text in all_row_siblings:
+                        if sibling_fill_line and l_bbox == sibling_fill_line[0]:
+                            continue
+                        if not l_text:
+                            continue
+                        if sibling_right_x0 is None or l_bbox.x0 < sibling_right_x0:
+                            sibling_right_x0 = l_bbox.x0
 
                     if sibling_right_x0 is not None:
                         avail_width = max(sibling_right_x0 - insertion_x - 4.0, 20.0)
@@ -556,8 +550,8 @@ class TrueContentModificationStrategy(TextModificationStrategy):
                         f_size = operation.font_size or (fi.size if (fi and hasattr(fi, "size")) else def_font_size)
                         f_bold = (getattr(fi, "weight", "normal") == "bold")
                         f_italic = (getattr(fi, "style", "normal") == "italic")
-                        f_raw = (getattr(fi, "family", None) or "").lower()
-                        f_clean = f_raw.split('+')[-1]
+                        f_raw_full = (getattr(fi, "family", None) or "").split(",")[0].strip().strip('"').strip("'").lower()
+                        f_clean = f_raw_full.split('+')[-1]
                         if "bold" in f_clean or "black" in f_clean or "heavy" in f_clean:
                             f_bold = True
                         if "italic" in f_clean or "oblique" in f_clean:
@@ -584,8 +578,8 @@ class TrueContentModificationStrategy(TextModificationStrategy):
                                 score = 0
                                 if emb_clean == f_clean:
                                     score += 200
-                                base_target = f_clean.split('-')[0].split('_')[0]
-                                base_emb = emb_clean.split('-')[0].split('_')[0]
+                                base_target = re.split(r'[-_,]', f_clean)[0].strip()
+                                base_emb = re.split(r'[-_,]', emb_clean)[0].strip()
                                 if base_target == base_emb:
                                     score += 100
                                 elif base_target in base_emb or base_emb in base_target:
@@ -796,8 +790,13 @@ class TrueContentModificationStrategy(TextModificationStrategy):
                                 pass
                         return fitz.get_text_length(t, fontname=fn, fontsize=sz)
 
-                    # Detect fill-in lines (containing underscores, e.g. "Signature: _______________________", or form labels)
-                    has_underscores = ('__' in orig_text) or ('__' in sub_new) or ('__' in operation.original_text) or ('__' in operation.new_text)
+                    # Detect fill-in lines (containing 3+ underscores, e.g. "Signature: _______________________", or form labels)
+                    has_underscores = bool(
+                        re.search(r'_{3,}', orig_text)
+                        or re.search(r'_{3,}', sub_new)
+                        or re.search(r'_{3,}', operation.original_text)
+                        or re.search(r'_{3,}', operation.new_text)
+                    )
                     is_known_form_prefix = bool(re.match(r'^(signature|name|date|title|by):\s*', orig_text, re.IGNORECASE))
                     has_form_line = False
                     form_line_x1 = target_rect.x1
@@ -891,11 +890,18 @@ class TrueContentModificationStrategy(TextModificationStrategy):
                             "width": p_w,
                         })
 
-                    # Proportional scaling if line grew beyond available width.
+                    # Controlled proportional fitting:
+                    # - Never override an explicit user-chosen font size.
+                    # - Prevent justified/full-width lines or column cells from overflowing into neighbors or off-page,
+                    #   without shrinking normal short labels/headings unexpectedly.
                     global_scale = 1.0
-                    if total_line_w > avail_width and avail_width > 20:
-                        # Scale down proportionally with minimum 0.70 to guarantee no overflow
-                        global_scale = max(avail_width / total_line_w, 0.70)
+                    if operation.font_size is None and total_line_w > avail_width and avail_width > 20:
+                        is_full_width_line = target_rect.width >= page_fitz.rect.width * 0.45
+                        overflows_page_edge = (insertion_x + total_line_w) > (page_fitz.rect.width - 6.0)
+                        if sibling_right_x0 is not None:
+                            global_scale = max(avail_width / total_line_w, 0.80)
+                        elif is_full_width_line or overflows_page_edge:
+                            global_scale = max(avail_width / total_line_w, 0.82)
 
                     # 4. Render pieces sequentially along exact baseline
                     curr_x = insertion_x
@@ -1051,7 +1057,7 @@ class TrueContentModificationStrategy(TextModificationStrategy):
                     out_dir = os.path.dirname(os.path.abspath(output_pdf_path))
                     if out_dir:
                         os.makedirs(out_dir, exist_ok=True)
-                    doc.save(output_pdf_path)
+                    doc.save(output_pdf_path, garbage=3, deflate=True)
                     doc.close()
 
                     return ModificationResult(

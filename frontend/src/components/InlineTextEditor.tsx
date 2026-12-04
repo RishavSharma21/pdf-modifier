@@ -5,6 +5,7 @@ import { computeAlignedTextMetrics, resolveCssFontFamily } from '../utils/textMe
 
 export interface InlineTextEditorProps {
   initialText: string;
+  externalTextSyncKey?: number;
   initialSelectionRange?: [number, number];
   font?: FontInfo;
   scale: number;
@@ -28,6 +29,7 @@ export interface InlineTextEditorProps {
 
 export const InlineTextEditor: React.FC<InlineTextEditorProps> = ({
   initialText,
+  externalTextSyncKey = 0,
   initialSelectionRange,
   font,
   scale,
@@ -75,10 +77,21 @@ export const InlineTextEditor: React.FC<InlineTextEditorProps> = ({
     setCoords({ x: Math.round(leftPx / scale), y: Math.round(topPx / scale) });
   }, [leftPx, topPx, scale]);
 
-  // Sync state if initialText changes
+  // Sync state if initialText or externalTextSyncKey changes (e.g. applying an AI suggestion)
   useEffect(() => {
     setText(initialText);
-  }, [initialText]);
+    if (externalTextSyncKey > 0) {
+      const el = inputRef.current;
+      if (el) {
+        try {
+          el.focus({ preventScroll: true });
+        } catch {
+          el.focus();
+        }
+        el.setSelectionRange(initialText.length, initialText.length);
+      }
+    }
+  }, [initialText, externalTextSyncKey]);
 
   // Keep parent live ref updated without re-rendering parent
   useEffect(() => {

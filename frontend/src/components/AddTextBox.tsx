@@ -4,6 +4,7 @@ import { computeAlignedTextMetrics, resolveCssFontFamily, wrapTextToWidth } from
 
 export interface AddTextBoxProps {
   initialText: string;
+  externalTextSyncKey?: number;
   x: number; // in PDF points
   y: number; // in PDF points
   pageNum: number;
@@ -24,6 +25,7 @@ export interface AddTextBoxProps {
 
 export const AddTextBox: React.FC<AddTextBoxProps> = ({
   initialText,
+  externalTextSyncKey = 0,
   x,
   y,
   scale,
@@ -115,9 +117,21 @@ export const AddTextBox: React.FC<AddTextBoxProps> = ({
     }
   }, [x, y, scale, topOffset]);
 
+  // Sync text updates (including AI suggestion replacements)
   useEffect(() => {
     setText(initialText);
-  }, [initialText]);
+    if (externalTextSyncKey > 0) {
+      const el = textareaRef.current;
+      if (el) {
+        try {
+          el.focus({ preventScroll: true });
+        } catch {
+          el.focus();
+        }
+        el.setSelectionRange(initialText.length, initialText.length);
+      }
+    }
+  }, [initialText, externalTextSyncKey]);
 
   useEffect(() => {
     onLiveChange?.(text);

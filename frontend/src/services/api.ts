@@ -431,4 +431,150 @@ export async function redactPdfArea(
 }
 
 
+export interface AiEditProposal {
+  id: string;
+  page: number;
+  originalText: string;
+  suggestedText: string;
+  boundingBox?: any;
+  origin?: number[];
+  font?: {
+    family: string;
+    size: number;
+    weight: string;
+    style: string;
+  };
+  role?: string;
+  maxChars?: number;
+  availWidthPt?: number;
+  estimatedWidthPt?: number;
+  fitsFormat?: boolean;
+  slots?: any[];
+}
+
+export interface AiReviewResponse {
+  proposals: AiEditProposal[];
+  scannedLines: number;
+  model: string;
+}
+
+export interface ApplyBatchEditsResult {
+  success: boolean;
+  appliedCount: number;
+  failedCount: number;
+  errors?: { page: number; originalText: string; error: string }[];
+}
+
+export async function generateAiDocumentReview(
+  sessionId: string,
+  instruction: string,
+  page?: number,
+  model: string = 'llama3.2:1b'
+): Promise<AiReviewResponse> {
+  const res = await fetch(`${API_BASE}/ai-review`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionId, instruction, page: page ?? null, model }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to analyze PDF with AI' }));
+    throw new Error(err.detail || 'Failed to analyze PDF with AI');
+  }
+
+  return res.json();
+}
+
+export async function applyApprovedEdits(
+  sessionId: string,
+  edits: {
+    page: number;
+    originalText: string;
+    newText: string;
+    targetTextId?: string;
+    boundingBox?: any;
+    origin?: number[];
+    slots?: any[];
+  }[]
+): Promise<ApplyBatchEditsResult> {
+  const res = await fetch(`${API_BASE}/apply-edits`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionId, edits }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to rewrite PDF' }));
+    throw new Error(err.detail || 'Failed to rewrite PDF');
+  }
+
+  return res.json();
+}
+
+export interface SuggestContextOptions {
+  page?: number;
+  targetTextId?: string;
+  fontSize?: number;
+  fontFamily?: string;
+  fontWeight?: string;
+  maxWidthPt?: number;
+}
+
+export async function getAiSuggestions(
+  sessionId: string,
+  text: string,
+  model: string = 'llama3.2:1b',
+  options?: SuggestContextOptions
+): Promise<string[]> {
+  const res = await fetch(`${API_BASE}/suggest`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sessionId,
+      text,
+      model,
+      ...options,
+    }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to get AI suggestions' }));
+    throw new Error(err.detail || 'Failed to get AI suggestions');
+  }
+
+  const data = await res.json();
+  return Array.isArray(data?.suggestions) ? data.suggestions : [];
+}
+
+
+export async function* chatWithPdf(
+  sessionId: string,
+  messages: { role: string; content: string }[],
+  model: string = 'llama3.2:1b',
+  mode: 'chat' | 'insert' = 'chat'
+): AsyncGenerator<string, void, unknown> {
+  const res = await fetch(`${API_BASE}/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionId, messages, model, mode }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Chat failed' }));
+    throw new Error(err.detail || 'Failed to communicate with AI');
+  }
+
+  if (!res.body) {
+    throw new Error('Response body is null');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    yield decoder.decode(value, { stream: true });
+  }
+}
 

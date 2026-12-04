@@ -1236,7 +1236,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       throw new Error('Text is empty. Please type something first.');
     }
     if (activeObj) {
-      return getAiSuggestions(sessionId, text.trim(), 'llama3.2:1b', {
+      return getAiSuggestions(sessionId, text.trim(), undefined, {
         page: activeObj.pageNumber || currentPage,
         targetTextId: activeObj.id,
         fontSize: activeFontSize,
@@ -1246,7 +1246,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     }
     if (pendingInsert) {
       const pageWidth = pages?.find((p) => p.page === pendingInsert.pageNum)?.width || 595.28;
-      return getAiSuggestions(sessionId, text.trim(), 'llama3.2:1b', {
+      return getAiSuggestions(sessionId, text.trim(), undefined, {
         page: pendingInsert.pageNum,
         fontSize: pendingInsert.fontSize,
         fontFamily: pendingInsert.fontFamily,
@@ -1254,7 +1254,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         maxWidthPt: Math.max(pageWidth - pendingInsert.x - 24, 60),
       });
     }
-    return getAiSuggestions(sessionId, text.trim(), 'llama3.2:1b');
+    return getAiSuggestions(sessionId, text.trim());
   };
 
   const handlePageCanvasPainted = useCallback((paintedPageNum: number, paintedDoc: any) => {

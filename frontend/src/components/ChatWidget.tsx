@@ -82,7 +82,7 @@ export function ChatWidget({ sessionId, onOpenAiReview }: ChatWidgetProps) {
     setIsLoading(true);
 
     try {
-      const stream = chatWithPdf(sessionId, newMessages, 'llama3.2:1b');
+      const stream = chatWithPdf(sessionId, newMessages);
       let assistantContent = '';
 
       setMessages((prev) => [...prev, { role: 'assistant', content: '' }]);

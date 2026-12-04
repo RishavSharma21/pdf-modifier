@@ -15,7 +15,7 @@ router = APIRouter(prefix="/api/pdf", tags=["PDF Operations"])
 service = PDFService()
 MAX_UPLOAD_SIZE_BYTES = 50 * 1024 * 1024
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
-DEFAULT_OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.2:1b")
+DEFAULT_OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.2:3b")
 
 
 class AnalyzeRequest(BaseModel):

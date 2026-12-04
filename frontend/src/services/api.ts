@@ -469,12 +469,17 @@ export async function generateAiDocumentReview(
   sessionId: string,
   instruction: string,
   page?: number,
-  model: string = 'llama3.2:1b'
+  model?: string
 ): Promise<AiReviewResponse> {
   const res = await fetch(`${API_BASE}/ai-review`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sessionId, instruction, page: page ?? null, model }),
+    body: JSON.stringify({
+      sessionId,
+      instruction,
+      page: page ?? null,
+      ...(model ? { model } : {}),
+    }),
   });
 
   if (!res.ok) {
@@ -523,7 +528,7 @@ export interface SuggestContextOptions {
 export async function getAiSuggestions(
   sessionId: string,
   text: string,
-  model: string = 'llama3.2:1b',
+  model?: string,
   options?: SuggestContextOptions
 ): Promise<string[]> {
   const res = await fetch(`${API_BASE}/suggest`, {
@@ -532,7 +537,7 @@ export async function getAiSuggestions(
     body: JSON.stringify({
       sessionId,
       text,
-      model,
+      ...(model ? { model } : {}),
       ...options,
     }),
   });
@@ -550,13 +555,18 @@ export async function getAiSuggestions(
 export async function* chatWithPdf(
   sessionId: string,
   messages: { role: string; content: string }[],
-  model: string = 'llama3.2:1b',
+  model?: string,
   mode: 'chat' | 'insert' = 'chat'
 ): AsyncGenerator<string, void, unknown> {
   const res = await fetch(`${API_BASE}/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sessionId, messages, model, mode }),
+    body: JSON.stringify({
+      sessionId,
+      messages,
+      ...(model ? { model } : {}),
+      mode,
+    }),
   });
 
   if (!res.ok) {

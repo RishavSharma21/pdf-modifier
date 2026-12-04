@@ -30,7 +30,7 @@ export const AITextInsertModal: React.FC<AITextInsertModalProps> = ({
     setError(null);
 
     try {
-      const stream = chatWithPdf(sessionId, [{ role: 'user', content: prompt.trim() }], 'llama3.2:1b', 'insert');
+      const stream = chatWithPdf(sessionId, [{ role: 'user', content: prompt.trim() }], undefined, 'insert');
       let text = '';
       for await (const chunk of stream) {
         if (chunk.includes('[ERROR:')) {

@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Type, Bold, Underline, ChevronDown, Trash2, EyeOff, Check, X, Loader2 } from 'lucide-react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Type, Bold, Underline, ChevronDown, Trash2, EyeOff, Check, X, Loader2, Sparkles, Bot, AlertCircle, RotateCw } from 'lucide-react';
 import { ColorPickerPopover } from './ColorPickerPopover';
 import { FontPickerPopover } from './FontPickerPopover';
 import { FontSizeControl } from './FontSizeControl';
@@ -22,6 +22,8 @@ export interface TextFormattingSubbarProps {
   onRedact?: () => void;
   isSubmitting?: boolean;
   detectedFontFamily?: string;
+  onGetAiSuggestions?: () => Promise<string[]>;
+  onApplyAiSuggestion?: (suggestion: string) => void;
 }
 
 export const TextFormattingSubbar: React.FC<TextFormattingSubbarProps> = ({
@@ -42,9 +44,61 @@ export const TextFormattingSubbar: React.FC<TextFormattingSubbarProps> = ({
   onRedact,
   isSubmitting = false,
   detectedFontFamily = 'Helvetica',
+  onGetAiSuggestions,
+  onApplyAiSuggestion,
 }) => {
   const [isColorPickerOpen, setIsColorPickerOpen] = useState(false);
   const [isFontPickerOpen, setIsFontPickerOpen] = useState(false);
+  const [isAiPopoverOpen, setIsAiPopoverOpen] = useState(false);
+  const [aiSuggestions, setAiSuggestions] = useState<string[]>([]);
+  const [isLoadingAi, setIsLoadingAi] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const aiAnchorRef = useRef<HTMLDivElement>(null);
+  const aiRequestIdRef = useRef<number>(0);
+
+  // Close AI suggestions popover when clicking outside
+  useEffect(() => {
+    if (!isAiPopoverOpen) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (aiAnchorRef.current && !aiAnchorRef.current.contains(e.target as Node)) {
+        setIsAiPopoverOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => document.removeEventListener('pointerdown', handlePointerDown);
+  }, [isAiPopoverOpen]);
+
+  const fetchAiSuggestions = useCallback(async () => {
+    if (!onGetAiSuggestions) return;
+    const reqId = ++aiRequestIdRef.current;
+    setIsLoadingAi(true);
+    setAiError(null);
+    setAiSuggestions([]);
+    try {
+      const suggestions = await onGetAiSuggestions();
+      if (aiRequestIdRef.current === reqId) {
+        setAiSuggestions(suggestions);
+      }
+    } catch (e: any) {
+      if (aiRequestIdRef.current === reqId) {
+        setAiError(e.message || 'Failed to get suggestions.');
+      }
+    } finally {
+      if (aiRequestIdRef.current === reqId) {
+        setIsLoadingAi(false);
+      }
+    }
+  }, [onGetAiSuggestions]);
+
+  const handleAiClick = () => {
+    const nextOpen = !isAiPopoverOpen;
+    setIsFontPickerOpen(false);
+    setIsColorPickerOpen(false);
+    setIsAiPopoverOpen(nextOpen);
+    if (nextOpen) {
+      fetchAiSuggestions();
+    }
+  };
 
   const displayFontName = (fontFamily || detectedFontFamily || 'Helvetica')
     .split(',')[0]
@@ -90,6 +144,7 @@ export const TextFormattingSubbar: React.FC<TextFormattingSubbarProps> = ({
             onClick={() => {
               setIsFontPickerOpen((prev) => !prev);
               setIsColorPickerOpen(false);
+              setIsAiPopoverOpen(false);
             }}
             id="subbar-font-picker-btn"
             aria-label="Font family"
@@ -153,6 +208,7 @@ export const TextFormattingSubbar: React.FC<TextFormattingSubbarProps> = ({
             onClick={() => {
               setIsColorPickerOpen((prev) => !prev);
               setIsFontPickerOpen(false);
+              setIsAiPopoverOpen(false);
             }}
             id="subbar-color-picker-btn"
             title="Text Color"
@@ -204,6 +260,94 @@ export const TextFormattingSubbar: React.FC<TextFormattingSubbarProps> = ({
               </button>
             )}
           </>
+        )}
+
+        {/* AI Rewrite Suggestions (available in both Edit and Add Text modes) */}
+        {onGetAiSuggestions && (
+          <div className="subbar-ai-anchor" ref={aiAnchorRef}>
+            <button
+              type="button"
+              className={`subbar-action-tool subbar-ai-tool ${isAiPopoverOpen ? 'active' : ''}`}
+              onClick={handleAiClick}
+              title="Get AI rewrite suggestions"
+              aria-label="AI Suggestions"
+              aria-expanded={isAiPopoverOpen}
+              id="subbar-ai-suggest-btn"
+            >
+              <Sparkles size={13} />
+              <span className="subbar-action-label desktop-only-label">Suggest</span>
+            </button>
+            {isAiPopoverOpen && (
+              <div className="ai-suggestions-popover" role="dialog" aria-label="AI Suggestions">
+                <div className="ai-suggestions-header">
+                  <div className="ai-suggestions-title">
+                    <Bot size={14} />
+                    <span>AI Suggestions</span>
+                  </div>
+                  <div className="ai-suggestions-header-actions">
+                    <button
+                      type="button"
+                      className="ai-suggestions-icon-btn"
+                      onClick={fetchAiSuggestions}
+                      disabled={isLoadingAi}
+                      title="Regenerate suggestions"
+                      aria-label="Regenerate suggestions"
+                    >
+                      <RotateCw size={12} className={isLoadingAi ? 'spin' : ''} />
+                    </button>
+                    <button
+                      type="button"
+                      className="ai-suggestions-icon-btn"
+                      onClick={() => setIsAiPopoverOpen(false)}
+                      title="Close suggestions"
+                      aria-label="Close suggestions"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                </div>
+                {isLoadingAi && (
+                  <div className="ai-suggestions-loading">
+                    <Loader2 size={14} className="spin" />
+                    <span>Generating alternatives...</span>
+                  </div>
+                )}
+                {aiError && (
+                  <div className="ai-suggestions-error">
+                    <AlertCircle size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
+                    <span>{aiError}</span>
+                  </div>
+                )}
+                {!isLoadingAi && !aiError && aiSuggestions.length > 0 && (
+                  <>
+                    <div className="ai-suggestions-list">
+                      {aiSuggestions.map((sug, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          className="ai-suggestion-item"
+                          onClick={() => {
+                            onApplyAiSuggestion?.(sug);
+                            setIsAiPopoverOpen(false);
+                          }}
+                        >
+                          {sug}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="ai-suggestions-hint">
+                      Click a suggestion to preview, then click {mode === 'insert' ? 'Add' : 'Done'} to save to PDF.
+                    </div>
+                  </>
+                )}
+                {!isLoadingAi && !aiError && aiSuggestions.length === 0 && (
+                  <div className="ai-suggestions-empty">
+                    No alternative phrasing found. Edit the text or click regenerate.
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         )}
       </div>
 

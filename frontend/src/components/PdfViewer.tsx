@@ -8,8 +8,9 @@ import { InlineTextEditor } from './InlineTextEditor';
 import { AddTextBox } from './AddTextBox';
 import { ImageEditorSubbar } from './ImageEditorSubbar';
 import { ImageCropModal } from './ImageCropModal';
-import { Image as ImageIcon, Type } from 'lucide-react';
+import { Image as ImageIcon, Type, Wand2 } from 'lucide-react';
 import { useToast } from './Toast';
+import { getAiSuggestions } from '../services/api';
 
 // Set up worker
 pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
@@ -202,6 +203,8 @@ interface PdfPageItemProps {
   onLiveTextChange?: (text: string) => void;
   optimisticPatches?: OptimisticTextPatch[];
   onPageCanvasPainted?: (pageNum: number, paintedDoc: any) => void;
+  activeTextSyncKey?: number;
+  insertTextSyncKey?: number;
 }
 
 const PdfPageItem: React.FC<PdfPageItemProps> = ({
@@ -241,6 +244,8 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
   onCancelEdit,
   optimisticPatches,
   onPageCanvasPainted,
+  activeTextSyncKey = 0,
+  insertTextSyncKey = 0,
 }) => {
   const isMobile = typeof window !== 'undefined' && window.innerWidth <= 768;
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -690,6 +695,7 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
               <InlineTextEditor
                 key={obj.id}
                 initialText={activeText}
+                externalTextSyncKey={activeTextSyncKey}
                 initialSelectionRange={activeSelectionRange}
                 font={obj.font}
                 scale={scale}
@@ -886,6 +892,7 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
       {pendingInsert && pendingInsert.pageNum === pageNum && (
         <AddTextBox
           initialText={pendingInsert.text || ''}
+          externalTextSyncKey={insertTextSyncKey}
           x={pendingInsert.x}
           y={pendingInsert.y}
           pageNum={pageNum}
@@ -913,6 +920,7 @@ const PdfPageItem: React.FC<PdfPageItemProps> = ({
 // Continuous Multi-Page PDF Viewer Component
 // ---------------------------------------------------------------------------
 interface PdfViewerProps {
+  sessionId?: string;
   pdfUrl: string;
   pdfDoc?: any;
   onPdfDocLoaded?: (doc: any) => void;
@@ -968,9 +976,13 @@ interface PdfViewerProps {
   ) => Promise<void>;
   onExitAddTextMode?: () => void;
   isMobile?: boolean;
+  aiGeneratedText?: string;
+  onClearAiGeneratedText?: () => void;
+  onOpenAiReview?: () => void;
 }
 
 export const PdfViewer: React.FC<PdfViewerProps> = ({
+  sessionId,
   pdfUrl,
   pdfDoc: externalPdfDoc,
   onPdfDocLoaded,
@@ -998,6 +1010,9 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   onInsertText,
   onExitAddTextMode,
   isMobile: externalIsMobile,
+  aiGeneratedText,
+  onClearAiGeneratedText,
+  onOpenAiReview,
 }) => {
   const isMobile = externalIsMobile ?? (typeof window !== 'undefined' ? window.innerWidth <= 768 : false);
   const { showToast } = useToast();
@@ -1020,6 +1035,8 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   const [activeColor, setActiveColor] = useState<string>('');
   const [activeFontSize, setActiveFontSize] = useState<number>(10);
   const [activeFontWeight, setActiveFontWeight] = useState<'normal' | 'bold'>('normal');
+  const [activeTextSyncKey, setActiveTextSyncKey] = useState<number>(0);
+  const [insertTextSyncKey, setInsertTextSyncKey] = useState<number>(0);
   const currentEditingTextRef = useRef<string>('');
 
   // Selected Image & Transformation State
@@ -1030,6 +1047,34 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   const [dismissedScannedPages, setDismissedScannedPages] = useState<Set<number>>(new Set());
   const [isUnderlined, setIsUnderlined] = useState<boolean>(false);
   const [optimisticPatches, setOptimisticPatches] = useState<Record<string, OptimisticTextPatch>>({});
+
+  const handleGetAiSuggestions = async (): Promise<string[]> => {
+    if (!sessionId) throw new Error('No active session');
+    const text = currentEditingTextRef.current;
+    if (!text || !text.trim()) {
+      throw new Error('Text is empty. Please type something first.');
+    }
+    if (activeObj) {
+      return getAiSuggestions(sessionId, text.trim(), 'llama3.2:1b', {
+        page: activeObj.pageNumber || currentPage,
+        targetTextId: activeObj.id,
+        fontSize: activeFontSize,
+        fontFamily: activeFontFamily,
+        fontWeight: activeFontWeight,
+      });
+    }
+    if (pendingInsert) {
+      const pageWidth = pages?.find((p) => p.page === pendingInsert.pageNum)?.width || 595.28;
+      return getAiSuggestions(sessionId, text.trim(), 'llama3.2:1b', {
+        page: pendingInsert.pageNum,
+        fontSize: pendingInsert.fontSize,
+        fontFamily: pendingInsert.fontFamily,
+        fontWeight: pendingInsert.fontWeight,
+        maxWidthPt: Math.max(pageWidth - pendingInsert.x - 24, 60),
+      });
+    }
+    return getAiSuggestions(sessionId, text.trim(), 'llama3.2:1b');
+  };
 
   const handlePageCanvasPainted = useCallback((paintedPageNum: number, paintedDoc: any) => {
     setOptimisticPatches((prev) => {
@@ -1146,7 +1191,9 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     }
 
     const detectedFam = cleanPdfFontFamily(nearestObj?.font?.family || docFonts[0] || 'Helvetica');
-    const detectedSize = nearestObj?.font?.size ? Math.min(Math.max(Math.round(nearestObj.font.size), 8), 72) : 14;
+    const detectedSize = nearestObj?.font?.size
+      ? Math.min(Math.max(Math.round(nearestObj.font.size * 10) / 10, 8), 72)
+      : 14;
     const detectedWeight: 'normal' | 'bold' = nearestObj?.font?.weight === 'bold' ? 'bold' : 'normal';
     let detectedColor = '#000000';
     if (nearestObj?.font?.color && Array.isArray(nearestObj.font.color) && nearestObj.font.color.length >= 3) {
@@ -1158,7 +1205,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       x,
       y,
       pageNum,
-      text: '',
+      text: aiGeneratedText || '',
       fontSize: detectedSize,
       fontWeight: detectedWeight,
       fontFamily: detectedFam,
@@ -1168,7 +1215,11 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       availableDocumentFonts: docFonts,
       isSameAsPdf: true,
     });
-    currentEditingTextRef.current = '';
+    currentEditingTextRef.current = aiGeneratedText || '';
+    setInsertTextSyncKey(0);
+    if (aiGeneratedText && onClearAiGeneratedText) {
+      onClearAiGeneratedText();
+    }
     onActiveEditChange?.(true);
   };
 
@@ -1484,6 +1535,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     // Preserve exact original text faithfully without destructive alterations
     const initialText = obj.text;
     setActiveText(initialText);
+    setActiveTextSyncKey(0);
     currentEditingTextRef.current = initialText;
     const initialWeight = obj.font?.weight === 'bold' ? 'bold' : 'normal';
     setActiveFontWeight(initialWeight);
@@ -1802,6 +1854,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       {/* 1. Contextual Text Formatting Subbar for Editing Existing Text */}
       {activeObj && (
         <TextFormattingSubbar
+          key={activeObj.id}
           mode="edit"
           fontFamily={activeFontFamily}
           onFontFamilyChange={(fam) => setActiveFontFamily(fam)}
@@ -1825,12 +1878,19 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
           onRedact={handleRedactLine}
           isSubmitting={isProcessing}
           detectedFontFamily={activeObj.font?.family}
+          onGetAiSuggestions={sessionId ? handleGetAiSuggestions : undefined}
+          onApplyAiSuggestion={(suggestion) => {
+            setActiveText(suggestion);
+            currentEditingTextRef.current = suggestion;
+            setActiveTextSyncKey((k) => k + 1);
+          }}
         />
       )}
 
       {/* 2. Contextual Text Formatting Subbar for Inserting New Text */}
       {pendingInsert && (
         <TextFormattingSubbar
+          key="insert"
           mode="insert"
           fontFamily={pendingInsert.fontFamily}
           onFontFamilyChange={(fam) =>
@@ -1862,6 +1922,12 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
           onCancel={handleCancelPendingText}
           isSubmitting={isProcessing}
           detectedFontFamily={pendingInsert.detectedFontFamily}
+          onGetAiSuggestions={sessionId ? handleGetAiSuggestions : undefined}
+          onApplyAiSuggestion={(suggestion) => {
+            setPendingInsert((prev) => (prev ? { ...prev, text: suggestion } : null));
+            currentEditingTextRef.current = suggestion;
+            setInsertTextSyncKey((k) => k + 1);
+          }}
         />
       )}
 
@@ -1893,6 +1959,20 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
               >
                 <Type size={14} />
                 <span>Add Text</span>
+              </button>
+            )}
+
+            {onOpenAiReview && (
+              <button
+                type="button"
+                className="btn-subbar-ai-review"
+                onClick={onOpenAiReview}
+                id="btn-subbar-ai-review"
+                aria-label="AI Read and Rewrite PDF"
+                title="AI reads PDF, generates suggestions, and rewrites after your approval"
+              >
+                <Wand2 size={14} />
+                <span>AI Rewrite PDF</span>
               </button>
             )}
 
@@ -2023,6 +2103,8 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
               activeSelectionRange={activeSelectionRange}
               optimisticPatches={Object.values(optimisticPatches)}
               onPageCanvasPainted={handlePageCanvasPainted}
+              activeTextSyncKey={activeTextSyncKey}
+              insertTextSyncKey={insertTextSyncKey}
               onStartEdit={handleStartEdit}
               onSelectImageWithSnapshot={handleSelectImageWithSnapshot}
               onPointerDownImage={handlePointerDownImage}

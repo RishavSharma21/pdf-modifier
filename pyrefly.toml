@@ -1,0 +1,5 @@
+search-path = ["."]
+python-interpreter-path = ".venv/bin/python"
+python-version = "3.9.6"
+project-excludes = ["**/.venv/**", "**/node_modules/**", "**/experiments/**", "**/__pycache__/**"]
+infer-with-first-use = false

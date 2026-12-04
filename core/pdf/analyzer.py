@@ -137,16 +137,20 @@ class PDFAnalyzer:
             rest_text = first_text[first_text.find(bullet_char) + 1:].lstrip()
             b_sb = first.get("bbox", [0, 0, 10, 10])
             char_w = first.get("size", 10.0) * 0.7
+            bullet_x1 = float(first.get("_bullet_x1") or (b_sb[0] + char_w))
+            rest_x0 = float(first.get("_rest_x0") or (b_sb[0] + char_w))
+            first_orig = first.get("origin", (b_sb[0], b_sb[3]))
             b_span = {
                 **first,
                 "text": "•",
-                "bbox": [b_sb[0], b_sb[1], b_sb[0] + char_w, b_sb[3]],
+                "bbox": [b_sb[0], b_sb[1], bullet_x1, b_sb[3]],
                 "is_bullet": True
             }
             rest_span = {
                 **first,
                 "text": rest_text,
-                "bbox": [b_sb[0] + char_w, b_sb[1], b_sb[2], b_sb[3]],
+                "bbox": [rest_x0, b_sb[1], b_sb[2], b_sb[3]],
+                "origin": (rest_x0, float(first_orig[1])),
                 "is_bullet": False
             }
             expanded_spans.append(b_span)
@@ -241,6 +245,45 @@ class PDFAnalyzer:
                 spans = [s for s in line.get("spans", []) if s.get("text", "")]
                 if not spans:
                     continue
+
+                # Measure exact bullet vs text start x coordinates when a bullet shares a span with body text
+                first_txt = spans[0].get("text", "")
+                if (
+                    not self._is_bullet_span(spans[0])
+                    and len(first_txt) > 1
+                    and first_txt.lstrip()
+                    and first_txt.lstrip()[0] in self.BULLET_CHARS
+                ):
+                    try:
+                        rd = page.get_text(
+                            "rawdict",
+                            flags=fitz.TEXT_PRESERVE_LIGATURES,
+                            clip=fitz.Rect(spans[0]["bbox"]),
+                        )
+                        span_chars = [
+                            ch
+                            for rb in rd.get("blocks", [])
+                            if rb.get("type") == 0
+                            for rl in rb.get("lines", [])
+                            for rs in rl.get("spans", [])
+                            for ch in rs.get("chars", [])
+                        ]
+                        b_char = first_txt.lstrip()[0]
+                        b_idx = next((i for i, ch in enumerate(span_chars) if ch.get("c") == b_char), None)
+                        if b_idx is not None:
+                            bullet_x1 = float(span_chars[b_idx]["bbox"][2])
+                            rest_ch = next(
+                                (ch for ch in span_chars[b_idx + 1:] if not str(ch.get("c", "")).isspace()),
+                                None,
+                            )
+                            if rest_ch is not None:
+                                spans[0] = {
+                                    **spans[0],
+                                    "_bullet_x1": bullet_x1,
+                                    "_rest_x0": float(rest_ch["origin"][0]),
+                                }
+                    except Exception:
+                        pass
 
                 span_groups = self._group_line_spans(spans)
 

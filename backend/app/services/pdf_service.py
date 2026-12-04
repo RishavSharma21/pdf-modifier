@@ -1,10 +1,13 @@
 """PDF Service managing file sessions, analysis, and modifications."""
 import os
+import re
 import uuid
 import shutil
 import json
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Tuple
 import fitz
+
+_PDF_REDACT_IMAGE_REMOVE: int = int(getattr(fitz, "PDF_REDACT_IMAGE_REMOVE", 1))
 
 from core.pdf.analyzer import PDFAnalyzer
 from core.fonts.inspector import FontInspector
@@ -170,6 +173,456 @@ class PDFService:
             raise FileNotFoundError(f"Session '{session_id}' not found.")
         return path
 
+    def get_pdf_text(self, session_id: str) -> str:
+        """Extract all text from the current session PDF for AI context."""
+        path = self.get_session_file_path(session_id)
+        doc = fitz.open(path)
+        try:
+            return "\n".join(str(page.get_text()) for page in doc)
+        finally:
+            doc.close()
+
+    @staticmethod
+    def _base14_font_name(font_family: str, weight: str = "normal", style: str = "normal") -> str:
+        """Map an arbitrary PDF font name and weight/style to a standard PyMuPDF Base-14 font."""
+        fam = (font_family or "").lower()
+        is_bold = (weight == "bold") or any(tok in fam for tok in ("bold", "black", "heavy", "demi"))
+        is_italic = (style == "italic") or any(tok in fam for tok in ("italic", "oblique"))
+        if any(tok in fam for tok in ("times", "serif", "georgia", "garamond", "cambria")):
+            if is_bold and is_italic:
+                return "tibi"
+            if is_bold:
+                return "tibo"
+            if is_italic:
+                return "tiit"
+            return "tiro"
+        if any(tok in fam for tok in ("cour", "mono", "consolas", "menlo")):
+            if is_bold and is_italic:
+                return "cobi"
+            if is_bold:
+                return "cobo"
+            if is_italic:
+                return "coit"
+            return "cour"
+        if is_bold and is_italic:
+            return "hebi"
+        if is_bold:
+            return "hebo"
+        if is_italic:
+            return "heit"
+        return "helv"
+
+    @classmethod
+    def estimate_text_width_pt(
+        cls,
+        text: str,
+        font_family: str,
+        font_size: float,
+        weight: str = "normal",
+        style: str = "normal",
+        scale_factor: float = 1.0,
+    ) -> float:
+        """Estimate horizontal text width in PDF points at the given font size and style."""
+        if not text:
+            return 0.0
+        base_fn = cls._base14_font_name(font_family, weight, style)
+        try:
+            return float(fitz.get_text_length(text, fontname=base_fn, fontsize=font_size)) * scale_factor
+        except Exception:
+            return len(text) * font_size * 0.52 * scale_factor
+
+    @staticmethod
+    def _detect_doc_right_margin(page_width: float, page_objects: List[Dict[str, Any]]) -> float:
+        """Detect the document's right content margin from full-width lines on the page."""
+        default_margin = max(page_width - 18.0, 100.0)
+        right_edges: List[float] = []
+        for obj in page_objects:
+            bb = obj.get("boundingBox") or {}
+            x0 = float(bb.get("x", 0.0))
+            x1 = x0 + float(bb.get("width", 0.0))
+            if x0 < page_width * 0.65 and x1 > page_width * 0.65 and x1 < page_width - 8.0:
+                right_edges.append(x1)
+        if not right_edges:
+            return default_margin
+        return min(default_margin, max(right_edges) + 2.0)
+
+    @classmethod
+    def compute_line_layout_profile(
+        cls,
+        page_width: float,
+        page_objects: List[Dict[str, Any]],
+        obj: Dict[str, Any],
+        doc_right_margin: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Compute exact format metadata and non-shrinking character/width budget for a PDF line."""
+        orig_text = obj.get("text") or ""
+        bbox = obj.get("boundingBox") or {}
+        x = float(bbox.get("x", 0.0))
+        y = float(bbox.get("y", 0.0))
+        orig_w = float(bbox.get("width", 0.0))
+
+        font = obj.get("font") or {}
+        font_family = str(font.get("family") or "Helvetica")
+        font_size = float(font.get("size") or 11.0)
+        weight = str(font.get("weight") or "normal")
+        style = str(font.get("style") or "normal")
+
+        origin = obj.get("origin")
+        baseline_y = (
+            float(origin[1])
+            if isinstance(origin, (list, tuple)) and len(origin) == 2
+            else (y + font_size * 0.85)
+        )
+        line_threshold = max(font_size * 0.60, 5.0)
+        if doc_right_margin is None:
+            doc_right_margin = cls._detect_doc_right_margin(page_width, page_objects)
+
+        # Match TrueContentModificationStrategy's sibling column boundary detection
+        sibling_right_x0: Optional[float] = None
+        for other in page_objects:
+            if other is obj or (obj.get("id") and other.get("id") == obj.get("id")):
+                continue
+            ob = other.get("boundingBox") or {}
+            ox = float(ob.get("x", 0.0))
+            oy = float(ob.get("y", 0.0))
+            o_orig = other.get("origin")
+            o_font_sz = float((other.get("font") or {}).get("size") or font_size)
+            o_base_y = (
+                float(o_orig[1])
+                if isinstance(o_orig, (list, tuple)) and len(o_orig) == 2
+                else (oy + o_font_sz * 0.85)
+            )
+            if abs(o_base_y - baseline_y) <= line_threshold and ox > (x + orig_w) - 2.0:
+                if sibling_right_x0 is None or ox < sibling_right_x0:
+                    sibling_right_x0 = ox
+
+        avail_width_pt = max(
+            (sibling_right_x0 - x - 4.0) if sibling_right_x0 is not None else (doc_right_margin - x),
+            20.0,
+        )
+
+        # Keep existing lines inside their original visual box/margin without shrinking font size
+        if sibling_right_x0 is not None or (x + orig_w >= doc_right_margin - 20.0):
+            strict_max_width_pt = min(avail_width_pt, max(orig_w + 2.0, 20.0))
+        elif orig_w >= 140.0:
+            strict_max_width_pt = min(avail_width_pt, orig_w * 1.04 + 4.0)
+        else:
+            strict_max_width_pt = min(avail_width_pt, max(orig_w * 1.15, orig_w + 18.0))
+
+        base_orig_w = cls.estimate_text_width_pt(orig_text, font_family, font_size, weight, style, 1.0)
+        scale_factor = (orig_w / base_orig_w) if (orig_w > 0 and base_orig_w > 0) else 1.0
+        scale_factor = min(max(scale_factor, 0.75), 1.35)
+
+        avg_char_w = max(orig_w / max(len(orig_text), 1), font_size * 0.42)
+        hard_max_chars = max(4, int(strict_max_width_pt / avg_char_w))
+
+        stripped = orig_text.strip()
+        if re.match(r"^[•\-\*]\s+", stripped):
+            role = "bullet item"
+        elif re.match(r"^\d+[.)]\s+", stripped):
+            role = "numbered item"
+        elif weight == "bold" or font_size >= 13.0:
+            role = "heading"
+        else:
+            role = "body line"
+
+        if len(stripped) <= 30 and strict_max_width_pt > orig_w * 1.25:
+            visual_max_chars = max(len(stripped) + 5, int(len(stripped) * 1.18))
+        else:
+            visual_max_chars = max(len(stripped) + 3, int(len(stripped) * 1.05))
+
+        max_chars = min(hard_max_chars, visual_max_chars)
+        if hard_max_chars >= len(stripped):
+            max_chars = max(max_chars, len(stripped))
+        min_chars = min(max_chars, max(3, int(len(stripped) * 0.78)))
+
+        return {
+            "fontFamily": font_family,
+            "fontSize": round(font_size, 1),
+            "fontWeight": weight,
+            "fontStyle": style,
+            "color": font.get("color"),
+            "role": role,
+            "origWidthPt": round(orig_w, 1),
+            "availWidthPt": round(avail_width_pt, 1),
+            "strictMaxWidthPt": round(strict_max_width_pt, 1),
+            "scaleFactor": round(scale_factor, 4),
+            "minChars": min_chars,
+            "maxChars": max_chars,
+        }
+
+    @classmethod
+    def group_paragraph_slots(
+        cls,
+        page_width: float,
+        page_objects: List[Dict[str, Any]],
+        page_num: int,
+    ) -> List[Dict[str, Any]]:
+        """Group consecutive wrapped lines of a bullet/paragraph into unified AI review units."""
+        doc_right_margin = cls._detect_doc_right_margin(page_width, page_objects)
+        filtered: List[Dict[str, Any]] = []
+        for obj in page_objects:
+            txt = (obj.get("text") or "").strip()
+            if len(txt) < 2:
+                continue
+            filtered.append(obj)
+
+        def _row_has_sibling(target_obj: Dict[str, Any]) -> bool:
+            tb = target_obj.get("boundingBox") or {}
+            tx = float(tb.get("x", 0.0))
+            ty = float(tb.get("y", 0.0))
+            tf = target_obj.get("font") or {}
+            tsz = float(tf.get("size") or 11.0)
+            to = target_obj.get("origin")
+            t_by = float(to[1]) if isinstance(to, (list, tuple)) and len(to) == 2 else (ty + tsz * 0.85)
+            thresh = max(tsz * 0.60, 5.0)
+            for other in page_objects:
+                if other is target_obj or (target_obj.get("id") and other.get("id") == target_obj.get("id")):
+                    continue
+                ot = (other.get("text") or "").strip()
+                if len(ot) < 2:
+                    continue
+                ob = other.get("boundingBox") or {}
+                oy = float(ob.get("y", 0.0))
+                oo = other.get("origin")
+                osz = float((other.get("font") or {}).get("size") or tsz)
+                o_by = float(oo[1]) if isinstance(oo, (list, tuple)) and len(oo) == 2 else (oy + osz * 0.85)
+                if abs(o_by - t_by) <= thresh:
+                    return True
+            return False
+
+        def _has_bullet_prefix(target_obj: Dict[str, Any]) -> bool:
+            tb = target_obj.get("boundingBox") or {}
+            tx = float(tb.get("x", 0.0))
+            ty = float(tb.get("y", 0.0))
+            for other in page_objects:
+                ot = (other.get("text") or "").strip()
+                if len(ot) == 1 and ot in PDFAnalyzer.BULLET_CHARS:
+                    ob = other.get("boundingBox") or {}
+                    ox = float(ob.get("x", 0.0))
+                    oy = float(ob.get("y", 0.0))
+                    if abs(oy - ty) <= 4.0 and ox < tx:
+                        return True
+            return False
+
+        groups: List[Dict[str, Any]] = []
+        i = 0
+        while i < len(filtered):
+            curr = filtered[i]
+            curr_profile = cls.compute_line_layout_profile(page_width, page_objects, curr, doc_right_margin)
+            slots: List[Dict[str, Any]] = [
+                {
+                    "id": str(curr.get("id") or f"line-{page_num}-{i}"),
+                    "page": page_num,
+                    "text": curr.get("text", ""),
+                    "boundingBox": curr.get("boundingBox"),
+                    "origin": curr.get("origin"),
+                    "profile": curr_profile,
+                }
+            ]
+
+            curr_font = curr.get("font") or {}
+            curr_weight = str(curr_font.get("weight") or "normal")
+            curr_size = float(curr_font.get("size") or 11.0)
+            curr_family = str(curr_font.get("family") or "")
+
+            # Merge wrapped continuation lines of the same body/bullet paragraph
+            while (
+                i + 1 < len(filtered)
+                and len(slots) < 4
+                and curr_weight == "normal"
+                and curr_size < 13.0
+                and not _row_has_sibling(filtered[i])
+            ):
+                prev_obj = filtered[i]
+                next_obj = filtered[i + 1]
+                prev_bb = prev_obj.get("boundingBox") or {}
+                next_bb = next_obj.get("boundingBox") or {}
+                prev_x = float(prev_bb.get("x", 0.0))
+                prev_x1 = prev_x + float(prev_bb.get("width", 0.0))
+                next_x = float(next_bb.get("x", 0.0))
+                prev_y = float(prev_bb.get("y", 0.0))
+                next_y = float(next_bb.get("y", 0.0))
+
+                next_font = next_obj.get("font") or {}
+                next_weight = str(next_font.get("weight") or "normal")
+                next_size = float(next_font.get("size") or 11.0)
+                next_family = str(next_font.get("family") or "")
+                dy = next_y - prev_y
+
+                prev_wrapped_near_right = prev_x1 >= (doc_right_margin - 95.0)
+                same_font = (
+                    next_weight == "normal"
+                    and next_family == curr_family
+                    and abs(next_size - curr_size) <= 0.3
+                )
+                aligned_x = abs(next_x - prev_x) <= 8.0
+                good_dy = (curr_size * 0.8) <= dy <= (curr_size * 1.85)
+                next_is_new_item = _has_bullet_prefix(next_obj) or bool(
+                    re.match(r"^(?:[•\-\*]|\d+[.)])\s+", (next_obj.get("text") or "").strip())
+                )
+
+                if (
+                    prev_wrapped_near_right
+                    and same_font
+                    and aligned_x
+                    and good_dy
+                    and not next_is_new_item
+                    and not _row_has_sibling(next_obj)
+                ):
+                    next_profile = cls.compute_line_layout_profile(page_width, page_objects, next_obj, doc_right_margin)
+                    slots.append({
+                        "id": str(next_obj.get("id") or f"line-{page_num}-{i + 1}"),
+                        "page": page_num,
+                        "text": next_obj.get("text", ""),
+                        "boundingBox": next_obj.get("boundingBox"),
+                        "origin": next_obj.get("origin"),
+                        "profile": next_profile,
+                    })
+                    i += 1
+                else:
+                    break
+
+            if len(slots) == 1:
+                combined_text = slots[0]["text"]
+                min_chars = curr_profile["minChars"]
+                max_chars = curr_profile["maxChars"]
+                total_avail_w = curr_profile["strictMaxWidthPt"]
+            else:
+                combined_text = " ".join(s["text"].strip() for s in slots)
+                # Last slot can fill comfortably up to doc_right_margin, while earlier slots fill to their line width
+                for s in slots[:-1]:
+                    s["slotMaxWidthPt"] = s["profile"]["strictMaxWidthPt"]
+                last_s = slots[-1]
+                last_bb_raw = last_s.get("boundingBox")
+                last_bb: Dict[str, Any] = last_bb_raw if isinstance(last_bb_raw, dict) else {}
+                last_x = float(last_bb.get("x", 0.0))
+                last_avail = max(doc_right_margin - last_x - 2.0, last_s["profile"]["origWidthPt"])
+                last_s["slotMaxWidthPt"] = min(last_s["profile"]["availWidthPt"], last_avail)
+
+                total_avail_w = sum(float(s.get("slotMaxWidthPt") or s["profile"]["strictMaxWidthPt"]) for s in slots)
+                prefix_chars = sum(len(s["text"].strip()) for s in slots[:-1])
+                min_chars = max(prefix_chars + 4, int(len(combined_text) * 0.80))
+                max_chars = max(len(combined_text), int(len(combined_text) * 1.05))
+                if min_chars > max_chars:
+                    min_chars = max(4, int(max_chars * 0.85))
+
+            if len(slots) == 1:
+                slots[0]["slotMaxWidthPt"] = curr_profile["strictMaxWidthPt"]
+
+            groups.append({
+                "id": slots[0]["id"],
+                "page": page_num,
+                "text": combined_text,
+                "boundingBox": slots[0]["boundingBox"],
+                "origin": slots[0]["origin"],
+                "profile": {
+                    **curr_profile,
+                    "minChars": min_chars,
+                    "maxChars": max_chars,
+                    "availWidthPt": round(total_avail_w, 1),
+                    "strictMaxWidthPt": round(total_avail_w, 1),
+                },
+                "slots": slots,
+            })
+            i += 1
+
+        return groups
+
+    @classmethod
+    def wrap_text_to_slots(
+        cls,
+        new_text: str,
+        slots: List[Dict[str, Any]],
+    ) -> Tuple[List[str], bool]:
+        """Wrap rewritten text across fixed PDF line slots at 100% original font size."""
+        words = (new_text or "").strip().split()
+        if not words or not slots:
+            return [], False
+
+        if len(slots) == 1:
+            slot = slots[0]
+            prof = slot.get("profile") or {}
+            max_w = float(slot.get("slotMaxWidthPt") or prof.get("strictMaxWidthPt") or prof.get("availWidthPt") or 400.0)
+            est_w = cls.estimate_text_width_pt(
+                " ".join(words),
+                str(prof.get("fontFamily") or "Helvetica"),
+                float(prof.get("fontSize") or 11.0),
+                str(prof.get("fontWeight") or "normal"),
+                str(prof.get("fontStyle") or "normal"),
+                float(prof.get("scaleFactor") or 1.0),
+            )
+            return [" ".join(words)], est_w <= (max_w * 1.01)
+
+        wrapped: List[str] = []
+        w_idx = 0
+        for s_idx, slot in enumerate(slots):
+            prof = slot.get("profile") or {}
+            max_w = float(slot.get("slotMaxWidthPt") or prof.get("strictMaxWidthPt") or prof.get("availWidthPt") or 400.0)
+            fam = str(prof.get("fontFamily") or "Helvetica")
+            sz = float(prof.get("fontSize") or 11.0)
+            wgt = str(prof.get("fontWeight") or "normal")
+            sty = str(prof.get("fontStyle") or "normal")
+            sf = float(prof.get("scaleFactor") or 1.0)
+
+            curr_line = ""
+            while w_idx < len(words):
+                cand = f"{curr_line} {words[w_idx]}".strip() if curr_line else words[w_idx]
+                est_w = cls.estimate_text_width_pt(cand, fam, sz, wgt, sty, sf)
+                # Leave at least 1 word for each remaining slot when possible
+                remaining_slots = len(slots) - s_idx - 1
+                remaining_words_after = len(words) - (w_idx + 1)
+                if curr_line and remaining_slots > 0 and remaining_words_after < remaining_slots:
+                    break
+                if not curr_line or est_w <= (max_w * 0.99):
+                    curr_line = cand
+                    w_idx += 1
+                else:
+                    break
+            if not curr_line:
+                return [], False
+            # Verify even single-word slot fits within max_w
+            if cls.estimate_text_width_pt(curr_line, fam, sz, wgt, sty, sf) > (max_w * 1.01):
+                return [], False
+            wrapped.append(curr_line)
+
+        fits_all = (w_idx == len(words)) and (len(wrapped) == len(slots))
+        return wrapped, fits_all
+
+    def get_document_style_summary(self, session_id: str, page_number: int = 1) -> Dict[str, Any]:
+        """Return dominant body font family, size, and average line length for the PDF."""
+        info = self.get_session_info(session_id)
+        analysis = self.analyze_session_page(session_id, page_number)
+        objs = analysis.get("textObjects", [])
+        if not objs:
+            return {"fontFamily": "Helvetica", "fontSize": 11.0, "avgLineChars": 65}
+
+        size_counts: Dict[float, int] = {}
+        family_counts: Dict[str, int] = {}
+        line_lengths: List[int] = []
+        for obj in objs:
+            txt = (obj.get("text") or "").strip()
+            if len(txt) < 4:
+                continue
+            line_lengths.append(len(txt))
+            font = obj.get("font") or {}
+            sz = round(float(font.get("size") or 11.0), 1)
+            fam = str(font.get("family") or "Helvetica")
+            weight = len(txt)
+            size_counts[sz] = size_counts.get(sz, 0) + weight
+            family_counts[fam] = family_counts.get(fam, 0) + weight
+
+        dominant_size = max(size_counts.items(), key=lambda kv: kv[1])[0] if size_counts else 11.0
+        dominant_family = max(family_counts.items(), key=lambda kv: kv[1])[0] if family_counts else "Helvetica"
+        avg_chars = int(sum(line_lengths) / len(line_lengths)) if line_lengths else 65
+        page_meta = (info.get("pages") or [{}])[0]
+        return {
+            "fontFamily": dominant_family,
+            "fontSize": dominant_size,
+            "avgLineChars": max(30, min(avg_chars, 95)),
+            "pageWidth": float(page_meta.get("width") or 595.28),
+        }
+
     def analyze_session_page(self, session_id: str, page_number: int) -> Dict[str, Any]:
         """Analyze a page in a session and return text blocks and fonts."""
         file_path = self.get_session_file_path(session_id)
@@ -185,6 +638,29 @@ class PDFService:
             "textObjects": [obj.to_dict() for obj in page_objects],
             "imageObjects": page_images,
         }
+
+    def _push_undo_snapshot(self, session_id: str, current_path: str) -> None:
+        """Save a backup of current_path onto the undo stack and clear redo history."""
+        if not hasattr(self, "undo_stacks"):
+            self.undo_stacks = {}
+        if not hasattr(self, "redo_stacks"):
+            self.redo_stacks = {}
+        self.undo_stacks.setdefault(session_id, [])
+        redo_stack = self.redo_stacks.setdefault(session_id, [])
+
+        for f in redo_stack:
+            try:
+                if os.path.exists(f):
+                    os.remove(f)
+            except OSError:
+                pass
+        redo_stack.clear()
+
+        session_folder = os.path.dirname(current_path)
+        backup_name = f"backup_undo_{len(self.undo_stacks[session_id])}.pdf"
+        backup_path = os.path.join(session_folder, backup_name)
+        shutil.copy2(current_path, backup_path)
+        self.undo_stacks[session_id].append(backup_path)
 
     def apply_edit(
         self,
@@ -250,30 +726,7 @@ class PDFService:
         )
 
         if result.success:
-            # Backup current state for undo before overwriting
-            if not hasattr(self, "undo_stacks"):
-                self.undo_stacks = {}
-            if not hasattr(self, "redo_stacks"):
-                self.redo_stacks = {}
-            if session_id not in self.undo_stacks:
-                self.undo_stacks[session_id] = []
-            if session_id not in self.redo_stacks:
-                self.redo_stacks[session_id] = []
-
-            # Clear redo stack on new edit
-            for f in self.redo_stacks[session_id]:
-                try:
-                    if os.path.exists(f):
-                        os.remove(f)
-                except OSError:
-                    pass
-            self.redo_stacks[session_id].clear()
-
-            backup_name = f"backup_undo_{len(self.undo_stacks[session_id])}.pdf"
-            backup_path = os.path.join(session_folder, backup_name)
-            shutil.copy2(current_path, backup_path)
-            self.undo_stacks[session_id].append(backup_path)
-
+            self._push_undo_snapshot(session_id, current_path)
             # Overwrite current with modified version
             shutil.move(temp_output_path, current_path)
 
@@ -289,6 +742,87 @@ class PDFService:
                 pass
 
         return res_dict
+
+    def apply_batch_edits(self, session_id: str, edits: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Apply multiple approved text edits sequentially as a single undoable snapshot."""
+        current_path = self.get_session_file_path(session_id)
+        session_folder = os.path.dirname(current_path)
+        work_path = os.path.join(session_folder, f"batch_work_{uuid.uuid4().hex}.pdf")
+        next_path = os.path.join(session_folder, f"batch_next_{uuid.uuid4().hex}.pdf")
+        shutil.copy2(current_path, work_path)
+
+        from core.models.text_object import BoundingBox
+
+        applied_count = 0
+        errors: List[Dict[str, Any]] = []
+
+        try:
+            for item in edits:
+                orig_text = item.get("originalText", "")
+                new_text = item.get("newText", "")
+                if not orig_text or orig_text == new_text:
+                    continue
+
+                bbox_data = item.get("boundingBox")
+                bbox_obj = None
+                if isinstance(bbox_data, dict):
+                    bbox_obj = BoundingBox(
+                        x=float(bbox_data.get("x", 0.0)),
+                        y=float(bbox_data.get("y", 0.0)),
+                        width=float(bbox_data.get("width", 0.0)),
+                        height=float(bbox_data.get("height", 0.0)),
+                    )
+
+                origin_data = item.get("origin")
+                orig_tuple = (
+                    (float(origin_data[0]), float(origin_data[1]))
+                    if isinstance(origin_data, (list, tuple)) and len(origin_data) == 2
+                    else None
+                )
+
+                result = self.engine.modify_text(
+                    input_pdf_path=work_path,
+                    output_pdf_path=next_path,
+                    search_text=orig_text,
+                    replacement_text=new_text,
+                    page_number=int(item.get("page", 1)),
+                    target_text_id=item.get("targetTextId"),
+                    bounding_box=bbox_obj,
+                    origin=orig_tuple,
+                )
+
+                if result.success and os.path.exists(next_path):
+                    shutil.move(next_path, work_path)
+                    applied_count += 1
+                else:
+                    if os.path.exists(next_path):
+                        try:
+                            os.remove(next_path)
+                        except OSError:
+                            pass
+                    errors.append({
+                        "page": int(item.get("page", 1)),
+                        "originalText": orig_text,
+                        "error": result.error or "Failed to apply edit",
+                    })
+
+            if applied_count > 0:
+                self._push_undo_snapshot(session_id, current_path)
+                shutil.move(work_path, current_path)
+
+            return {
+                "success": applied_count > 0,
+                "appliedCount": applied_count,
+                "failedCount": len(errors),
+                "errors": errors,
+            }
+        finally:
+            for temp_file in (work_path, next_path):
+                if os.path.exists(temp_file):
+                    try:
+                        os.remove(temp_file)
+                    except OSError:
+                        pass
 
     def undo_edit(self, session_id: str) -> bool:
         """Revert the most recent edit for a session."""
@@ -551,31 +1085,66 @@ class PDFService:
                 else:
                     fname = "hebo" if is_bold else "helv"
 
-            # Support multi-line insertion with exact line height
-            lines = text.split("\n")
-            line_height = font_size * 1.25
-            for i, line_text in enumerate(lines):
-                line_baseline = y + (font_size * 0.85) + (i * line_height)
-                page.insert_text(
-                    fitz.Point(x, line_baseline),
-                    line_text,
-                    fontsize=font_size,
-                    fontname=fname,
-                    color=rgb
-                )
+            # Support multi-line insertion and word-wrap to stay within the PDF right margin
+            font_obj_for_measure = None
+            if matched_file:
+                try:
+                    font_obj_for_measure = fitz.Font(fontfile=matched_file)
+                except Exception:
+                    font_obj_for_measure = None
 
-                # Draw underline if requested
-                if underlined:
-                    try:
-                        text_w = fitz.get_text_length(line_text, fontname=fname, fontsize=font_size)
-                    except Exception:
-                        text_w = font_size * len(line_text) * 0.55
-                    page.draw_line(
-                        fitz.Point(x, line_baseline + 1.2),
-                        fitz.Point(x + text_w, line_baseline + 1.2),
-                        color=rgb,
-                        width=0.75
+            def _measure_insert_w(sample: str) -> float:
+                if not sample:
+                    return 0.0
+                try:
+                    if font_obj_for_measure is not None:
+                        return float(getattr(font_obj_for_measure, "text_length")(sample, fontsize=font_size))
+                    return float(fitz.get_text_length(sample, fontname=fname, fontsize=font_size))
+                except Exception:
+                    return font_size * len(sample) * 0.55
+
+            max_line_width = max(float(page.rect.width) - x - 24.0, 60.0)
+            wrapped_lines: List[str] = []
+            for raw_line in text.split("\n"):
+                if not raw_line.strip():
+                    wrapped_lines.append("")
+                    continue
+                if _measure_insert_w(raw_line) <= max_line_width:
+                    wrapped_lines.append(raw_line)
+                    continue
+                words = raw_line.split(" ")
+                curr = ""
+                for word in words:
+                    candidate = f"{curr} {word}".strip() if curr else word
+                    if not curr or _measure_insert_w(candidate) <= max_line_width:
+                        curr = candidate
+                    else:
+                        wrapped_lines.append(curr)
+                        curr = word
+                if curr:
+                    wrapped_lines.append(curr)
+
+            line_height = font_size * 1.25
+            for i, line_text in enumerate(wrapped_lines):
+                line_baseline = y + (font_size * 0.85) + (i * line_height)
+                if line_text:
+                    page.insert_text(
+                        fitz.Point(x, line_baseline),
+                        line_text,
+                        fontsize=font_size,
+                        fontname=fname,
+                        color=rgb
                     )
+
+                    # Draw underline if requested
+                    if underlined:
+                        text_w = _measure_insert_w(line_text)
+                        page.draw_line(
+                            fitz.Point(x, line_baseline + 1.2),
+                            fitz.Point(x + text_w, line_baseline + 1.2),
+                            color=rgb,
+                            width=0.75
+                        )
 
             doc.save(temp_output_path)
             doc.close()
@@ -637,7 +1206,9 @@ class PDFService:
             def_font_size = bh * 0.75
             baseline_y = by + (bh * 0.82)
             all_page_lines = []
-            for b in page.get_text("dict").get("blocks", []):
+            text_dict = page.get_text("dict")
+            blocks = text_dict.get("blocks", []) if isinstance(text_dict, dict) else []
+            for b in blocks:
                 if b.get("type") == 0:
                     for l in b.get("lines", []):
                         spans = l.get("spans", [])
@@ -692,7 +1263,7 @@ class PDFService:
                         lines_to_restore.append(d)
 
             page.add_redact_annot(rect, fill=bg_color)
-            page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_REMOVE, graphics=0)
+            page.apply_redactions(images=_PDF_REDACT_IMAGE_REMOVE, graphics=0)
             page.draw_rect(rect, color=None, fill=bg_color, width=0)
 
             for d in lines_to_restore:
@@ -765,7 +1336,7 @@ class PDFService:
 
             # Redact old image
             page.add_redact_annot(rect, fill=(1, 1, 1))
-            page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_REMOVE)
+            page.apply_redactions(images=_PDF_REDACT_IMAGE_REMOVE)
             page.draw_rect(rect, color=None, fill=(1, 1, 1), width=0)
 
             # Insert new image
@@ -900,10 +1471,10 @@ class PDFService:
                 page.add_redact_annot(orig_rect, fill=(1, 1, 1))
                 try:
                     # text=0 → keep text; images=PDF_REDACT_IMAGE_REMOVE → erase image; graphics=0 → keep vector graphics
-                    page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_REMOVE, graphics=0, text=0)
+                    page.apply_redactions(images=_PDF_REDACT_IMAGE_REMOVE, graphics=0, text=0)
                 except TypeError:
                     # Older PyMuPDF versions don't have the `text` param — fall back gracefully
-                    page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_REMOVE, graphics=0)
+                    page.apply_redactions(images=_PDF_REDACT_IMAGE_REMOVE, graphics=0)
 
                 # Paint an opaque white rect over the old location to ensure clean erase
                 page.draw_rect(orig_rect, color=None, fill=(1, 1, 1), width=0)

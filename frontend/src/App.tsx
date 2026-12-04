@@ -8,6 +8,9 @@ import { FindReplacePanel } from './components/FindReplacePanel';
 import { ShortcutsPanel } from './components/ShortcutsPanel';
 import { PullToRefresh } from './components/PullToRefresh';
 import { MobilePagesSheet } from './components/MobilePagesSheet';
+import { ChatWidget } from './components/ChatWidget';
+import { AITextInsertModal } from './components/AITextInsertModal';
+import { AIReviewModal } from './components/AIReviewModal';
 import { useToast } from './components/Toast';
 import * as pdfjsLib from 'pdfjs-dist';
 // @ts-ignore
@@ -27,6 +30,7 @@ import {
   redoPdfEdit,
   getDownloadUrl,
   startKeepAlivePing,
+  applyApprovedEdits,
 } from './services/api';
 import type { SessionInfo, EditableText, ImageObject } from './types/pdf';
 
@@ -72,6 +76,9 @@ export function App() {
   const [allSearchMatchIds, setAllSearchMatchIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isEditingActive, setIsEditingActive] = useState<boolean>(false);
+  const [isAiTextModalOpen, setIsAiTextModalOpen] = useState(false);
+  const [isAiReviewModalOpen, setIsAiReviewModalOpen] = useState(false);
+  const [aiGeneratedText, setAiGeneratedText] = useState<string>('');
   const [isAddTextMode, setIsAddTextMode] = useState<boolean>(false);
   const [isMobilePagesOpen, setIsMobilePagesOpen] = useState<boolean>(false);
   const [lastModifiedPage, setLastModifiedPage] = useState<number | null>(null);
@@ -844,6 +851,37 @@ export function App() {
     }
   };
 
+  const handleApplyAiReviewEdits = async (
+    edits: {
+      page: number;
+      originalText: string;
+      newText: string;
+      targetTextId?: string;
+      boundingBox?: any;
+      origin?: number[];
+      slots?: any[];
+    }[]
+  ) => {
+    if (!session || edits.length === 0) return;
+    const targetPage = edits[0].page || currentPage;
+    setLastModifiedPage(targetPage);
+    try {
+      setIsProcessing(true);
+      const res = await applyApprovedEdits(session.sessionId, edits);
+      setEditCount((prev) => prev + 1);
+      setRedoCount(0);
+      await refreshAllPagesAnalysis(session.sessionId, currentPage, session.pages);
+      await refreshPdfDoc(session.sessionId);
+      const count = res.appliedCount ?? edits.length;
+      showToast(`PDF rewritten (${count} edit${count === 1 ? '' : 's'} applied)`, 'success');
+    } catch (err: any) {
+      showToast(err.message || 'Failed to rewrite PDF with approved edits', 'error');
+      throw err;
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
   // Handle deleting an image/logo
   const handleDeleteImage = async (boundingBox: any, pageNumber?: number) => {
     if (!session) return;
@@ -1404,6 +1442,7 @@ export function App() {
 
             <PdfViewer
               key={session.sessionId}
+              sessionId={session.sessionId}
               pdfUrl={pdfUrl}
               pdfDoc={sharedPdfDoc}
               onPdfDocLoaded={(doc) => setSharedPdfDoc(doc)}
@@ -1437,6 +1476,9 @@ export function App() {
               onInsertText={handleInsertText}
               onExitAddTextMode={() => setIsAddTextMode(false)}
               isMobile={isMobileScreen}
+              aiGeneratedText={aiGeneratedText}
+              onClearAiGeneratedText={() => setAiGeneratedText('')}
+              onOpenAiReview={() => setIsAiReviewModalOpen(true)}
             />
 
             {!isEditingActive && (
@@ -1464,6 +1506,8 @@ export function App() {
                 onOpenPagesSheet={() => setIsMobilePagesOpen(true)}
                 onToggleAddText={isMobileScreen ? undefined : () => setIsAddTextMode((v) => !v)}
                 isAddTextMode={isMobileScreen ? false : isAddTextMode}
+                onToggleAiText={() => setIsAiTextModalOpen(true)}
+                onOpenAiReview={() => setIsAiReviewModalOpen(true)}
                 isMobile={isMobileScreen}
               />
             )}
@@ -1503,6 +1547,11 @@ export function App() {
               onRotatePage={handleRotatePage}
               onDeletePage={handleDeletePage}
             />
+            <ChatWidget
+              key={`chat-${session.sessionId}`}
+              sessionId={session.sessionId}
+              onOpenAiReview={() => setIsAiReviewModalOpen(true)}
+            />
           </>
         )}
       </div>
@@ -1512,7 +1561,30 @@ export function App() {
         onClose={() => setIsShortcutsOpen(false)}
       />
 
-      <PullToRefresh disabled={isEditingActive || isFindReplaceOpen || isShortcutsOpen || isMobilePagesOpen} />
+      <PullToRefresh disabled={isEditingActive || isFindReplaceOpen || isShortcutsOpen || isMobilePagesOpen || isAiReviewModalOpen || isAiTextModalOpen} />
+
+      {session && (
+        <>
+          <AITextInsertModal
+            sessionId={session.sessionId}
+            isOpen={isAiTextModalOpen}
+            onClose={() => setIsAiTextModalOpen(false)}
+            onInsert={(text) => {
+              setAiGeneratedText(text);
+              setIsAddTextMode(true);
+              showToast('AI Text ready. Click on the document to place it.', 'success');
+            }}
+          />
+          <AIReviewModal
+            sessionId={session.sessionId}
+            currentPage={currentPage}
+            totalPages={session.pageCount}
+            isOpen={isAiReviewModalOpen}
+            onClose={() => setIsAiReviewModalOpen(false)}
+            onApplyApproved={handleApplyAiReviewEdits}
+          />
+        </>
+      )}
     </div>
   );
 }

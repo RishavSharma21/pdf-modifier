@@ -10,6 +10,8 @@ import {
   Undo2,
   Redo2,
   Type,
+  Sparkles,
+  Wand2,
 } from 'lucide-react';
 
 interface ToolbarProps {
@@ -29,6 +31,8 @@ interface ToolbarProps {
   onOpenPagesSheet?: () => void;
   onToggleAddText?: () => void;
   isAddTextMode?: boolean;
+  onToggleAiText?: () => void;
+  onOpenAiReview?: () => void;
   isMobile?: boolean;
 }
 
@@ -51,6 +55,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onOpenPagesSheet,
   onToggleAddText,
   isAddTextMode = false,
+  onToggleAiText,
+  onOpenAiReview,
   isMobile = false,
 }) => {
   const [isZoomMenuOpen, setIsZoomMenuOpen] = useState(false);
@@ -178,6 +184,33 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             aria-label="Add text"
           >
             <Type size={15} />
+          </button>
+          {onToggleAiText && (
+            <button
+              className="toolbar-btn"
+              onClick={onToggleAiText}
+              title="Generate AI Text & Place"
+              aria-label="Generate AI Text"
+              style={{ color: 'var(--accent)' }}
+            >
+              <Sparkles size={15} />
+            </button>
+          )}
+        </>
+      )}
+
+      {onOpenAiReview && (
+        <>
+          <div className="toolbar-divider" />
+          <button
+            className="toolbar-btn"
+            onClick={onOpenAiReview}
+            id="btn-toolbar-ai-review"
+            title="AI Read & Rewrite PDF (Approve before applying)"
+            aria-label="AI Read and Rewrite PDF"
+            style={{ color: 'var(--accent)' }}
+          >
+            <Wand2 size={15} />
           </button>
         </>
       )}

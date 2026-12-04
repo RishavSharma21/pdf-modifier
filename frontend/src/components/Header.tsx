@@ -58,7 +58,7 @@ export const Header: React.FC<HeaderProps> = ({
         aria-label="PDF Modifier home"
       >
         <div className="brand-logo">
-          <BrandLogo size={24} />
+          <BrandLogo size={26} />
         </div>
         <span className="brand-title">PDF Modifier</span>
       </div>

@@ -569,11 +569,13 @@ export async function* chatWithPdf(
   sessionId: string,
   messages: { role: string; content: string }[],
   model?: string,
-  mode: 'chat' | 'insert' = 'chat'
+  mode: 'chat' | 'insert' = 'chat',
+  signal?: AbortSignal
 ): AsyncGenerator<string, void, unknown> {
   const res = await fetch(`${API_BASE}/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal,
     body: JSON.stringify({
       sessionId,
       messages,

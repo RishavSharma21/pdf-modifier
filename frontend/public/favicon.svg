@@ -1,70 +1,69 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
   <defs>
-    <!-- Background Gradient: Electric Blue to Deep Royal -->
-    <linearGradient id="favBg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#3b82f6" />
-      <stop offset="100%" stop-color="#1d4ed8" />
+    <linearGradient id="favBg" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="52%" stop-color="#1d4ed8" />
+      <stop offset="100%" stop-color="#0ea5e9" />
     </linearGradient>
 
-    <!-- Document Sheet Gradient -->
-    <linearGradient id="favDoc" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="favDoc" x1="6.5" y1="5.5" x2="20" y2="26.5" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#ffffff" />
-      <stop offset="100%" stop-color="#f8fafc" />
+      <stop offset="100%" stop-color="#f1f5f9" />
     </linearGradient>
 
-    <!-- Folded Corner Flap Gradient -->
-    <linearGradient id="favFold" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#93c5fd" />
-      <stop offset="100%" stop-color="#3b82f6" />
+    <linearGradient id="favFold" x1="15.2" y1="5.5" x2="20" y2="10.3" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#bae6fd" />
+      <stop offset="100%" stop-color="#60a5fa" />
     </linearGradient>
 
-    <!-- Accent Gradient for the Stylized "P" -->
-    <linearGradient id="favP" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#1d4ed8" />
+    <linearGradient id="favPen" x1="15" y1="16" x2="26" y2="27" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="55%" stop-color="#2563eb" />
       <stop offset="100%" stop-color="#1e40af" />
+    </linearGradient>
+
+    <linearGradient id="favSpark" x1="21.5" y1="3.8" x2="28.5" y2="10.8" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#bae6fd" />
     </linearGradient>
   </defs>
 
-  <!-- Rounded Squircle Base (Apple/Linear App Icon Style) -->
-  <rect width="32" height="32" rx="7.5" fill="url(#favBg)" />
+  <rect width="32" height="32" rx="8" fill="url(#favBg)" />
   <rect
     x="0.5"
     y="0.5"
     width="31"
     height="31"
-    rx="7"
-    stroke="rgba(255, 255, 255, 0.35)"
+    rx="7.5"
+    stroke="rgba(255, 255, 255, 0.24)"
     stroke-width="1"
-    fill="none"
   />
 
-  <!-- Crisp Folded Document Silhouette -->
-  <g>
-    <!-- Document Body -->
-    <path
-      d="M8.5 6C8.5 5.17157 9.17157 4.5 10 4.5H18.5L24 10V26C24 26.8284 23.3284 27.5 22.5 27.5H10C9.17157 27.5 8.5 26.8284 8.5 26V6Z"
-      fill="url(#favDoc)"
-    />
-
-    <!-- Folded Corner Flap -->
-    <path
-      d="M18.5 4.5V9.5C18.5 9.77614 18.7239 10 19 10H24L18.5 4.5Z"
-      fill="url(#favFold)"
-    />
-  </g>
-
-  <!-- Bold Stylized Monogram "P" (Precision Vector Edit Motif) -->
-  <!-- Vertical Stem -->
-  <rect x="11.8" y="9.5" width="2.6" height="13" rx="1.3" fill="url(#favP)" />
-  
-  <!-- Upper Loop of the "P" -->
   <path
-    d="M13 9.5H17.2C19.0778 9.5 20.6 11.0222 20.6 12.9C20.6 14.7778 19.0778 16.3 17.2 16.3H13V9.5Z"
-    fill="url(#favP)"
+    d="M6.5 7.5C6.5 6.39543 7.39543 5.5 8.5 5.5H15.2L20 10.3V24.5C20 25.6046 19.1046 26.5 18 26.5H8.5C7.39543 26.5 6.5 25.6046 6.5 24.5V7.5Z"
+    fill="url(#favDoc)"
   />
-  <!-- Inner Loop Cutout -->
   <path
-    d="M14.4 11.4H17C17.8284 11.4 18.5 12.0716 18.5 12.9C18.5 13.7284 17.8284 14.4 17 14.4H14.4V11.4Z"
-    fill="#ffffff"
+    d="M15.2 5.5V9.6C15.2 9.9866 15.5134 10.3 15.9 10.3H20L15.2 5.5Z"
+    fill="url(#favFold)"
   />
+
+  <rect x="9.1" y="10.2" width="4.8" height="1.9" rx="0.95" fill="#1e3a8a" />
+  <rect x="9.1" y="13.8" width="7.8" height="1.9" rx="0.95" fill="#2563eb" />
+  <rect x="9.1" y="17.4" width="4.6" height="1.9" rx="0.95" fill="#93c5fd" />
+
+  <path
+    d="M14.7 16.5L18.9 17.9L25.6 24.6C26.25 25.25 26.25 26.3 25.6 26.95C24.95 27.6 23.9 27.6 23.25 26.95L16.55 20.25L14.7 16.5Z"
+    fill="url(#favPen)"
+    stroke="#ffffff"
+    stroke-width="1.25"
+    stroke-linejoin="round"
+  />
+  <path d="M17.8 19.8L19.6 18" stroke="#e0f2fe" stroke-width="1.2" stroke-linecap="round" />
+
+  <path
+    d="M25.2 3.8C25.4 6 26.2 6.8 28.4 7C26.2 7.2 25.4 8 25.2 10.2C25 8 24.2 7.2 22 7C24.2 6.8 25 6 25.2 3.8Z"
+    fill="url(#favSpark)"
+  />
+  <circle cx="22.1" cy="4.3" r="0.85" fill="#bae6fd" />
 </svg>

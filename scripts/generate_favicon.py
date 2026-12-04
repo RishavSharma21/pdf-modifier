@@ -1,130 +1,170 @@
 """
 Script to generate multi-resolution favicon.ico and apple-touch-icon.png
-for PDF Modifier using Pillow, ensuring crisp rendering at 16x16, 32x32, 48x48, and 180x180.
+for PDF Modifier using Pillow, matching the vector BrandLogo and favicon.svg.
 """
 
+from pathlib import Path
 from PIL import Image, ImageDraw
 
+
+def _lerp_color(c1: tuple[int, int, int], c2: tuple[int, int, int], t: float) -> tuple[int, int, int, int]:
+    return (
+        int(c1[0] + (c2[0] - c1[0]) * t),
+        int(c1[1] + (c2[1] - c1[1]) * t),
+        int(c1[2] + (c2[2] - c1[2]) * t),
+        255,
+    )
+
+
 def create_brand_icon(size: int) -> Image.Image:
-    # High-resolution supersampling for ultra-crisp antialiasing
-    scale = 4
-    canvas_size = size * scale
-    img = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
+    """Render high-resolution supersampled PDF Modifier brand icon."""
+    scale = 6
+    cs = size * scale
+    u = cs / 32.0
+
+    # 1. Diagonal gradient backdrop (#0f172a -> #1d4ed8 -> #0ea5e9) masked cleanly to squircle
+    bg = Image.new("RGBA", (cs, cs), (0, 0, 0, 0))
+    px = bg.load()
+    c_start = (15, 23, 42)
+    c_mid = (29, 78, 216)
+    c_end = (14, 165, 233)
+    denom = max((cs - 1) * 2, 1)
+    for y in range(cs):
+        for x in range(cs):
+            t = (x + y) / denom
+            if t < 0.52:
+                px[x, y] = _lerp_color(c_start, c_mid, t / 0.52)
+            else:
+                px[x, y] = _lerp_color(c_mid, c_end, (t - 0.52) / 0.48)
+
+    mask = Image.new("L", (cs, cs), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, cs - 1, cs - 1], radius=int(8 * u), fill=255)
+    img = Image.new("RGBA", (cs, cs), (0, 0, 0, 0))
+    img.paste(bg, (0, 0), mask)
+
+    # Alpha-composite glass rim overlay cleanly
+    rim_layer = Image.new("RGBA", (cs, cs), (0, 0, 0, 0))
+    ImageDraw.Draw(rim_layer).rounded_rectangle(
+        [0.5 * u, 0.5 * u, cs - 1 - 0.5 * u, cs - 1 - 0.5 * u],
+        radius=max(int(7.5 * u), 1),
+        outline=(255, 255, 255, 65),
+        width=max(int(0.9 * u), 1),
+    )
+    img = Image.alpha_composite(img, rim_layer)
+
+    # 2. Folded Document Sheet on separate alpha-composited layer
+    doc_layer = Image.new("RGBA", (cs, cs), (0, 0, 0, 0))
+    ddraw = ImageDraw.Draw(doc_layer)
+    doc_left, doc_top, doc_right, doc_bottom = 6.5 * u, 5.5 * u, 20.0 * u, 26.5 * u
+    fold = 4.8 * u
+    ddraw.rounded_rectangle(
+        [doc_left, doc_top, doc_right, doc_bottom],
+        radius=2 * u,
+        fill=(255, 255, 255, 255),
+    )
+    # Punch transparent triangle out of top-right corner so underlying gradient shows seamlessly
+    ddraw.polygon(
+        [
+            (doc_right - fold, doc_top - 1),
+            (doc_right + 1, doc_top - 1),
+            (doc_right + 1, doc_top + fold),
+        ],
+        fill=(0, 0, 0, 0),
+    )
+    # Draw crisp icy fold flap
+    ddraw.polygon(
+        [
+            (doc_right - fold, doc_top),
+            (doc_right - fold, doc_top + fold),
+            (doc_right, doc_top + fold),
+        ],
+        fill=(147, 197, 253, 255),
+    )
+    img = Image.alpha_composite(img, doc_layer)
+
     draw = ImageDraw.Draw(img)
 
-    # 1. Background Rounded Squircle with subtle gradient simulation
-    radius = int(canvas_size * 0.24)
-    # Royal blue background: #2563eb to #1d4ed8
-    draw.rounded_rectangle(
-        [0, 0, canvas_size - 1, canvas_size - 1],
-        radius=radius,
-        fill=(37, 99, 235, 255)
-    )
+    # 3. Vector Text Edit Hairlines inside document
+    bars = [
+        (9.1, 10.2, 4.8, 1.9, (30, 58, 138, 255)),
+        (9.1, 13.8, 7.8, 1.9, (37, 99, 235, 255)),
+        (9.1, 17.4, 4.6, 1.9, (147, 197, 253, 255)),
+    ]
+    for bx, by, bw, bh, bcol in bars:
+        draw.rounded_rectangle(
+            [bx * u, by * u, (bx + bw) * u, (by + bh) * u],
+            radius=max(int(0.95 * u), 1),
+            fill=bcol,
+        )
 
-    # Subtle inner top glow
-    draw.rounded_rectangle(
-        [scale, scale, canvas_size - scale - 1, canvas_size - scale - 1],
-        radius=max(radius - scale, 1),
-        outline=(255, 255, 255, 55),
-        width=scale
-    )
+    # 4. Precision Edit Stylus (crisp white halo + vivid cyan-royal blade + rounded butt)
+    nib_halo = [
+        (13.8 * u, 15.6 * u),
+        (19.5 * u, 17.3 * u),
+        (26.5 * u, 24.3 * u),
+        (23.5 * u, 27.6 * u),
+        (15.8 * u, 20.8 * u),
+    ]
+    draw.polygon(nib_halo, fill=(255, 255, 255, 255))
+    draw.ellipse([22.5 * u, 23.4 * u, 26.8 * u, 27.7 * u], fill=(255, 255, 255, 255))
 
-    # 2. Folded Document Silhouette (White)
-    # Margins
-    doc_left = int(canvas_size * 0.25)
-    doc_top = int(canvas_size * 0.17)
-    doc_right = int(canvas_size * 0.75)
-    doc_bottom = int(canvas_size * 0.83)
-    fold_size = int(canvas_size * 0.20)
-    doc_radius = int(canvas_size * 0.06)
-
-    # Main document body with folded top-right corner
-    # Polygon points:
-    # Top-left (with curve) -> Top-right-before-fold -> fold-bottom-right -> bottom-right -> bottom-left
-    # For clean rendering, draw main body then folded flap:
-    draw.rounded_rectangle(
-        [doc_left, doc_top, doc_right, doc_bottom],
-        radius=doc_radius,
-        fill=(255, 255, 255, 255)
-    )
-
-    # Fold triangle cutout (top right corner of document filled with background color)
+    nib_body = [
+        (14.7 * u, 16.5 * u),
+        (18.9 * u, 17.9 * u),
+        (25.6 * u, 24.6 * u),
+        (23.25 * u, 26.95 * u),
+        (16.55 * u, 20.25 * u),
+    ]
+    draw.polygon(nib_body, fill=(37, 99, 235, 255))
     draw.polygon(
-        [
-            (doc_right - fold_size, doc_top),
-            (doc_right, doc_top),
-            (doc_right, doc_top + fold_size)
-        ],
-        fill=(37, 99, 235, 255)
+        [(14.7 * u, 16.5 * u), (18.9 * u, 17.9 * u), (19.9 * u, 18.9 * u), (16.55 * u, 20.25 * u)],
+        fill=(56, 189, 248, 255),
     )
-
-    # Fold flap (slightly darker blue / shaded fold)
-    draw.polygon(
-        [
-            (doc_right - fold_size, doc_top),
-            (doc_right - fold_size, doc_top + fold_size),
-            (doc_right, doc_top + fold_size)
-        ],
-        fill=(147, 197, 253, 255)
-    )
-    # Fold edge stroke
+    draw.ellipse([23.0 * u, 24.35 * u, 25.9 * u, 27.25 * u], fill=(30, 64, 175, 255))
     draw.line(
-        [(doc_right - fold_size, doc_top), (doc_right, doc_top + fold_size)],
-        fill=(30, 64, 175, 120),
-        width=max(scale // 2, 1)
+        [(17.8 * u, 19.8 * u), (19.6 * u, 18.0 * u)],
+        fill=(224, 242, 254, 255),
+        width=max(int(1.2 * u), 1),
     )
 
-    # 3. Stylized Monogram "P" with Vector Stylus / Edit Accent in center of page
-    # P vertical stem
-    p_left = int(canvas_size * 0.36)
-    p_top = int(canvas_size * 0.32)
-    p_stem_w = int(canvas_size * 0.08)
-    p_bottom = int(canvas_size * 0.68)
-    p_loop_r = int(canvas_size * 0.63)
-    p_loop_b = int(canvas_size * 0.52)
+    # 5. 4-Point AI Sparkle Star at top-right (25.2, 7.0)
+    cx, cy = 25.2 * u, 7.0 * u
+    arm = 3.2 * u
+    inner = 0.78 * u
+    sparkle_pts = [
+        (cx, cy - arm),
+        (cx + inner, cy - inner),
+        (cx + arm, cy),
+        (cx + inner, cy + inner),
+        (cx, cy + arm),
+        (cx - inner, cy + inner),
+        (cx - arm, cy),
+        (cx - inner, cy - inner),
+    ]
+    draw.polygon(sparkle_pts, fill=(255, 255, 255, 255))
+    draw.ellipse([21.25 * u, 3.45 * u, 22.95 * u, 5.15 * u], fill=(186, 230, 253, 255))
 
-    # Stem
-    draw.rounded_rectangle(
-        [p_left, p_top, p_left + p_stem_w, p_bottom],
-        radius=int(p_stem_w * 0.4),
-        fill=(30, 64, 175, 255) # Deep royal blue #1e40af
-    )
-
-    # Loop of P
-    draw.rounded_rectangle(
-        [p_left, p_top, p_loop_r, p_loop_b],
-        radius=int((p_loop_b - p_top) * 0.45),
-        fill=(30, 64, 175, 255)
-    )
-
-    # Inner cutout of P loop
-    inner_pad_x = int(canvas_size * 0.065)
-    inner_pad_y = int(canvas_size * 0.055)
-    draw.rounded_rectangle(
-        [p_left + inner_pad_x, p_top + inner_pad_y, p_loop_r - inner_pad_x, p_loop_b - inner_pad_y],
-        radius=int((p_loop_b - p_top - 2 * inner_pad_y) * 0.4),
-        fill=(255, 255, 255, 255)
-    )
-
-    # Resize down with LANCZOS high-quality resampling
     return img.resize((size, size), Image.Resampling.LANCZOS)
 
-def main():
-    # 1. Generate multi-resolution favicon.ico
+
+def main() -> None:
+    root = Path(__file__).resolve().parent.parent
+    public_dir = root / "frontend" / "public"
+
     sizes = [16, 32, 48, 64]
     icon_images = [create_brand_icon(s) for s in sizes]
     icon_images[0].save(
-        "frontend/public/favicon.ico",
+        public_dir / "favicon.ico",
         format="ICO",
         sizes=[(s, s) for s in sizes],
-        append_images=icon_images[1:]
+        append_images=icon_images[1:],
     )
     print("Created frontend/public/favicon.ico successfully")
 
-    # 2. Generate high-res apple-touch-icon.png (180x180)
     touch_icon = create_brand_icon(180)
-    touch_icon.save("frontend/public/apple-touch-icon.png", format="PNG")
+    touch_icon.save(public_dir / "apple-touch-icon.png", format="PNG")
     print("Created frontend/public/apple-touch-icon.png successfully")
+
 
 if __name__ == "__main__":
     main()

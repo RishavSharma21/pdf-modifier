@@ -1,9 +1,16 @@
 import type { SessionInfo, EditResult, AnalyzeResponse } from '../types/pdf';
 
+const normalizeEnvApiBase = (rawUrl: unknown): string | null => {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim().replace(/\/+$/, '').replace(/\/api\/pdf$/i, '');
+  if (!trimmed) return null;
+  return `${trimmed}/api/pdf`;
+};
+
 export const getApiBase = (): string => {
-  const envUrl = (import.meta as any).env?.VITE_API_URL;
-  if (envUrl && typeof envUrl === 'string' && envUrl.trim() !== '') {
-    return `${envUrl.trim().replace(/\/+$/, '')}/api/pdf`;
+  const envBase = normalizeEnvApiBase((import.meta as any).env?.VITE_API_URL);
+  if (envBase) {
+    return envBase;
   }
   // Only use localhost:8000 when actually running locally — never use :8000 on deployed hosts
   if (typeof window !== 'undefined') {
@@ -465,6 +472,15 @@ export interface ApplyBatchEditsResult {
   errors?: { page: number; originalText: string; error: string }[];
 }
 
+async function extractAiErrorMessage(res: Response, fallback: string): Promise<string> {
+  const err = await res.json().catch(() => null);
+  const detail = err?.detail;
+  if (res.status === 404 && (!detail || detail === 'Not Found')) {
+    return `AI endpoint not found on backend (${API_BASE}). Set VITE_API_URL on Vercel to your backend tunnel and redeploy, or redeploy the backend server.`;
+  }
+  return detail || fallback;
+}
+
 export async function generateAiDocumentReview(
   sessionId: string,
   instruction: string,
@@ -483,8 +499,7 @@ export async function generateAiDocumentReview(
   });
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'Failed to analyze PDF with AI' }));
-    throw new Error(err.detail || 'Failed to analyze PDF with AI');
+    throw new Error(await extractAiErrorMessage(res, 'Failed to analyze PDF with AI'));
   }
 
   return res.json();
@@ -509,8 +524,7 @@ export async function applyApprovedEdits(
   });
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'Failed to rewrite PDF' }));
-    throw new Error(err.detail || 'Failed to rewrite PDF');
+    throw new Error(await extractAiErrorMessage(res, 'Failed to rewrite PDF'));
   }
 
   return res.json();
@@ -543,8 +557,7 @@ export async function getAiSuggestions(
   });
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'Failed to get AI suggestions' }));
-    throw new Error(err.detail || 'Failed to get AI suggestions');
+    throw new Error(await extractAiErrorMessage(res, 'Failed to get AI suggestions'));
   }
 
   const data = await res.json();
@@ -556,11 +569,13 @@ export async function* chatWithPdf(
   sessionId: string,
   messages: { role: string; content: string }[],
   model?: string,
-  mode: 'chat' | 'insert' = 'chat'
+  mode: 'chat' | 'insert' = 'chat',
+  signal?: AbortSignal
 ): AsyncGenerator<string, void, unknown> {
   const res = await fetch(`${API_BASE}/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal,
     body: JSON.stringify({
       sessionId,
       messages,
@@ -570,8 +585,7 @@ export async function* chatWithPdf(
   });
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'Chat failed' }));
-    throw new Error(err.detail || 'Failed to communicate with AI');
+    throw new Error(await extractAiErrorMessage(res, 'Failed to communicate with AI'));
   }
 
   if (!res.body) {

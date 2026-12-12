@@ -297,9 +297,9 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({ sessionId, onOpenAiRevie
               <div className="ai-chat-header-meta">
                 <div className="ai-chat-title-row">
                   <span className="ai-chat-title-text">PDF AI</span>
-                  <span className="ai-chat-model-pill" title="Powered by Llama 3.2">
+                  <span className="ai-chat-model-pill" title="Friday 1.8">
                     <span className="ai-chat-model-dot" aria-hidden="true" />
-                    Llama 3.2
+                    Friday 1.8
                   </span>
                 </div>
               </div>

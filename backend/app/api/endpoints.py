@@ -15,6 +15,7 @@ from backend.app.services.pdf_service import PDFService
 
 router = APIRouter(prefix="/api/pdf", tags=["PDF Operations"])
 router.websocket("/private-worker")(private_ai.connect)
+router.post("/access")(private_ai.check_access)
 service = PDFService()
 MAX_UPLOAD_SIZE_BYTES = 50 * 1024 * 1024
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")

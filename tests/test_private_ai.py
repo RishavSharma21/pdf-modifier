@@ -14,7 +14,7 @@ def test_private(monkeypatch):
     headers = {'x-pdf-owner':'owner'}
     with TestClient(app) as client:
         for route in ['chat','ai-review','suggest']:
-            assert client.post('/api/pdf/'+route,json=payload).status_code == 403
+            assert client.post('/api/pdf/'+route,json=payload, headers={"X-PDF-Model":"local"}).status_code == 403
         def chat():
             return client.post('/api/pdf/chat',headers=headers,json=payload).text
         assert 'Mac unavailable' in chat()
@@ -30,3 +30,7 @@ def test_private(monkeypatch):
                 assert result.result() == "Local answer"
         monkeypatch.setattr(private_ai, "cloud", AsyncMock(return_value=("Cloud answer","gemini")))
         assert chat() == "Cloud answer"
+        private_ai.counts.clear()
+        for _ in range(3):
+            assert client.post('/api/pdf/chat',json=payload).text == "Cloud answer"
+        assert client.post('/api/pdf/chat',json=payload).status_code == 429

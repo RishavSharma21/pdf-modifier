@@ -5,6 +5,8 @@ import re
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 import httpx
+from fastapi import Depends
+from backend.app.api import private_ai
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
@@ -12,6 +14,7 @@ from pydantic import BaseModel
 from backend.app.services.pdf_service import PDFService
 
 router = APIRouter(prefix="/api/pdf", tags=["PDF Operations"])
+router.websocket("/private-worker")(private_ai.connect)
 service = PDFService()
 MAX_UPLOAD_SIZE_BYTES = 50 * 1024 * 1024
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
@@ -561,6 +564,8 @@ async def download_pdf(session_id: str):
 
 
 async def _post_ollama_chat_json(payload: Dict[str, Any], timeout: float = 45.0) -> Tuple[str, str]:
+    if os.getenv("AI_OWNER_HASH"):
+        return await private_ai.generate(payload, timeout)
     """Send a non-streaming Ollama chat request with automatic 404 model fallback."""
     requested_model = str(payload.get("model") or DEFAULT_OLLAMA_MODEL)
     try:
@@ -838,7 +843,7 @@ def _rank_suggestions_by_fit(
     return too_short[:3], False
 
 
-@router.post("/suggest")
+@router.post("/suggest", dependencies=[Depends(private_ai.owner)])
 async def suggest_text_rewrites(req: SuggestRequest):
     """Generate concise rewrite suggestions fitted to the PDF line's font format and width."""
     try:
@@ -917,7 +922,7 @@ async def suggest_text_rewrites(req: SuggestRequest):
     return {"suggestions": ranked[:3], "model": used_model, "format": profile}
 
 
-@router.post("/ai-review")
+@router.post("/ai-review", dependencies=[Depends(private_ai.owner)])
 async def ai_review_pdf(req: AIReviewRequest):
     """Read extracted PDF lines with font/size metadata and propose layout-fitted rewrites."""
     try:
@@ -1158,7 +1163,7 @@ async def _stream_ollama_chat(
                 continue
 
 
-@router.post("/chat")
+@router.post("/chat", dependencies=[Depends(private_ai.owner)])
 async def chat_with_pdf(req: ChatRequest):
     """Chat with local AI using PDF text as context."""
     try:
@@ -1200,6 +1205,13 @@ async def chat_with_pdf(req: ChatRequest):
         }
 
         async def stream_generator():
+            if os.getenv("AI_OWNER_HASH"):
+                try:
+                    answer, _ = await private_ai.generate(payload, 90)
+                    yield answer
+                except HTTPException as error:
+                    yield f"[ERROR: {error.detail}]"
+                return
             try:
                 async with httpx.AsyncClient() as client:
                     not_found = False
